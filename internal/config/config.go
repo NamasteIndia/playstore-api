@@ -22,11 +22,16 @@ type Config struct {
 func LoadEnv() *Config {
 	_ = godotenv.Load()
 
+	// PORT is what Koyeb (and most PaaS hosts) inject; SERVER_PORT wins when both are set.
 	serverPort := os.Getenv("SERVER_PORT")
+	if serverPort == "" {
+		serverPort = os.Getenv("PORT")
+	}
 	if serverPort == "" {
 		serverPort = "5003"
 	}
 
+	// METRICS_PORT=off disables the Prometheus listener (a PaaS exposes one port only).
 	metricsPort := os.Getenv("METRICS_PORT")
 	if metricsPort == "" {
 		metricsPort = "5004"
@@ -49,10 +54,19 @@ func LoadEnv() *Config {
 
 	return &Config{
 		GinMode:            os.Getenv("GIN_MODE"),
-		RedisAddress:       os.Getenv("REDIS_ADDRESS"),
+		RedisAddress:       redisAddress(),
 		ServerPort:         serverPort,
 		MetricsPort:        metricsPort,
 		DefaultGeoLocation: defaultGL,
 		CacheTTL:           cacheTTL,
 	}
+}
+
+// redisAddress returns REDIS_URL (a redis:// or rediss:// URL, e.g. Upstash)
+// or REDIS_ADDRESS (host:port). Empty means no Redis: an in-memory cache is used.
+func redisAddress() string {
+	if u := os.Getenv("REDIS_URL"); u != "" {
+		return u
+	}
+	return os.Getenv("REDIS_ADDRESS")
 }

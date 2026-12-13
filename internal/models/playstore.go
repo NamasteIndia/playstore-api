@@ -24,8 +24,14 @@ type PlaystoreData struct {
 	LatestUpdateMessage string   `json:"latestUpdateMessage" shields:"Latest Update Message"`
 	Website             string   `json:"website" shields:"Website"`
 	SupportEmail        string   `json:"supportEmail" shields:"Support Email"`
-	Rating              string   `json:"rating" shields:"Rating"`
-	NoOfUsersRated      string   `json:"noOfUsersRated" shields:"# of users rated"`
+	// The rest of Play's "App support" section ("About the developer").
+	DeveloperAddress      string `json:"developerAddress" shields:"Developer Address"`
+	DeveloperLegalName    string `json:"developerLegalName" shields:"Developer Legal Name"`
+	DeveloperLegalEmail   string `json:"developerLegalEmail" shields:"Developer Legal Email"`
+	DeveloperLegalAddress string `json:"developerLegalAddress" shields:"Developer Legal Address"`
+	DeveloperPhone        string `json:"developerPhone" shields:"Developer Phone"`
+	Rating                string `json:"rating" shields:"Rating"`
+	NoOfUsersRated        string `json:"noOfUsersRated" shields:"# of users rated"`
 }
 
 func NewPlaystoreData(packageID string, data []interface{}) *PlaystoreData {
@@ -75,10 +81,16 @@ func NewPlaystoreData(packageID string, data []interface{}) *PlaystoreData {
 		Version:             version,
 		Website:             getAttributeFromData[string](data, 1, 2, 69, 0, 5, 2),
 		SupportEmail:        getAttributeFromData[string](data, 1, 2, 69, 1, 0),
-		Screenshots:         parseScreenshots(data),
-		DownloadsExact:      getAttributeFromData[float64](data, 1, 2, 13, 2),
-		Rating:              getAttributeFromData[string](data, 1, 2, 51, 0, 0),
-		NoOfUsersRated:      getAttributeFromData[string](data, 1, 2, 51, 2, 0),
+		// Same ds:5 paths as the google-play-scraper projects (JS and Python).
+		DeveloperAddress:      oneLine(getAttributeFromData[string](data, 1, 2, 69, 2, 0)),
+		DeveloperLegalName:    getAttributeFromData[string](data, 1, 2, 69, 4, 0),
+		DeveloperLegalEmail:   getAttributeFromData[string](data, 1, 2, 69, 4, 1, 0),
+		DeveloperLegalAddress: oneLine(getAttributeFromData[string](data, 1, 2, 69, 4, 2, 0)),
+		DeveloperPhone:        getAttributeFromData[string](data, 1, 2, 69, 4, 3),
+		Screenshots:           parseScreenshots(data),
+		DownloadsExact:        getAttributeFromData[float64](data, 1, 2, 13, 2),
+		Rating:                getAttributeFromData[string](data, 1, 2, 51, 0, 0),
+		NoOfUsersRated:        getAttributeFromData[string](data, 1, 2, 51, 2, 0),
 	}
 }
 
@@ -108,6 +120,18 @@ func (p *PlaystoreData) GetField(key string) (string, string) {
 		return "", ""
 	}
 	return "", ""
+}
+
+// oneLine joins a multi-line postal address with ", ".
+func oneLine(s string) string {
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' })
+	out := parts[:0]
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 func getAttributeFromData[T any](data []interface{}, indices ...int) T {

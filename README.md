@@ -46,12 +46,17 @@ curl "https://play.rajkumaar.co.in/json?id=com.dd.doordash"
   "website": "https://www.doordash.com/",
   "privacyPolicy": "https://www.doordash.com/privacy/",
   "supportEmail": "support@doordash.com",
+  "developerAddress": "…",
+  "developerLegalName": "…",
+  "developerLegalEmail": "…",
+  "developerLegalAddress": "…",
+  "developerPhone": "…",
   "latestUpdateMessage": "…",
   "description": "Delivery anywhere you are. …"
 }
 ```
 
-All **19 fields**, in one object, scraped on demand and cached. The [playground](https://play.rajkumaar.co.in) runs these requests live in your browser — no curl required.
+All **24 fields**, in one object, scraped on demand and cached. The [playground](https://play.rajkumaar.co.in) runs these requests live in your browser — no curl required.
 
 ## Endpoints
 
@@ -59,10 +64,13 @@ All **19 fields**, in one object, scraped on demand and cached. The [playground]
 |---|---|---|
 | `GET` | `/json?id=<pkg>[&gl=CC]` | the full object above |
 | `GET` | `/<field>?id=<pkg>[&gl=CC]` | one field, [shields.io](https://shields.io) badge format |
+| `GET` | `/healthz` | `{"status":"ok"}`, for health checks |
+
+**App support.** Play's "App support" section comes back as `website`, `supportEmail`, `privacyPolicy`, `developerAddress`, and the "About the developer" block as `developerLegalName`, `developerLegalEmail`, `developerLegalAddress`, `developerPhone`. Any of them is `""` when the listing does not show it.
 
 `id` accepts `[A-Za-z0-9._-]{1,200}`. `gl` is an optional ISO country code — ratings are region-specific, so pass one (e.g. `&gl=IN`) when the default returns `0`.
 
-Any response field works as `<field>` — `version`, `downloads`, `downloadsExact`, `rating`, `noOfUsersRated`, `lastUpdated`, `launchDate`, `developer`, `category`, and the rest of the 19.
+Any response field works as `<field>` — `version`, `downloads`, `downloadsExact`, `rating`, `noOfUsersRated`, `lastUpdated`, `launchDate`, `developer`, `category`, and the rest of the 24.
 
 ## Badges in your README
 
@@ -85,22 +93,36 @@ git clone https://github.com/rajkumaar23/playstore-api && cd playstore-api
 docker compose up -d          # API on :5003, Redis, Prometheus on :5004
 ```
 
-Or run the image against your own Redis:
+Or run the image on its own (in-memory cache) or against your own Redis:
 
 ```bash
-docker run -d -p 5003:5003 \
-  -e REDIS_ADDRESS=your-redis:6379 \
-  ghcr.io/rajkumaar23/playstore-api:main
+docker run -d -p 8000:8000 ghcr.io/namasteindia/playstore-api:main
+docker run -d -p 8000:8000 -e REDIS_ADDRESS=your-redis:6379 ghcr.io/namasteindia/playstore-api:main
 ```
 
 | Env | Default | Meaning |
 |---|---|---|
-| `SERVER_PORT` | `5003` | HTTP port |
-| `METRICS_PORT` | `5004` | Prometheus `/metrics` |
-| `REDIS_ADDRESS` | — | `host:port` of your Redis |
+| `SERVER_PORT` | `$PORT`, else `5003` | HTTP port (the image sets `PORT=8000`) |
+| `PORT` | `8000` in the image | HTTP port when `SERVER_PORT` is unset (what Koyeb injects) |
+| `METRICS_PORT` | `5004` (`off` in the image) | Prometheus `/metrics`; `off` disables it |
+| `REDIS_ADDRESS` | — | `host:port` of your Redis; empty means an in-memory cache |
+| `REDIS_URL` | — | `redis://` or `rediss://` URL (e.g. Upstash); wins over `REDIS_ADDRESS` |
 | `CACHE_TTL` | `24h` | how long responses are cached |
 | `DEFAULT_GL` | `US` | fallback country code |
 | `GIN_MODE` | — | `release` in production |
+
+## Deploy on Koyeb
+
+[![Deploy to Koyeb](https://www.koyeb.com/static/images/deploy/button.svg)](https://app.koyeb.com/deploy?type=git&repository=github.com/NamasteIndia/playstore-api&branch=main&builder=dockerfile&name=playstore-api&ports=8000;http;/&env[CACHE_TTL]=6h&env[DEFAULT_GL]=US)
+
+Or by hand: **Create Web Service → GitHub → `NamasteIndia/playstore-api`, branch `main`, builder Dockerfile**, then:
+
+1. **Ports:** `8000`, HTTP, public path `/`.
+2. **Health check:** HTTP, port `8000`, path `/healthz`.
+3. **Environment:** nothing is required. Optional: `CACHE_TTL` (e.g. `6h`), `DEFAULT_GL`, and `REDIS_URL` as a Koyeb **secret** if you want a cache that survives restarts or is shared across instances. Never put the Redis password in the repo.
+4. Deploy. The API answers at `https://<app>-<org>.koyeb.app/json?id=com.whatsapp`.
+
+One instance with the in-memory cache is enough for a single site; add `REDIS_URL` before scaling to more than one instance.
 
 ## Develop
 
