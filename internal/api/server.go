@@ -17,16 +17,21 @@ func NewRouter(h *Handler) *gin.Engine {
 	router.Use(cors.Default())
 	router.Use(GinMetricsMiddleware())
 
-	metricsRouter := gin.New()
-	metricsRouter.GET("/metrics", gin.WrapH(promhttp.Handler()))
-	log.Printf("metrics server starting at :%s", h.Config.MetricsPort)
-	go metricsRouter.Run(fmt.Sprintf(":%s", h.Config.MetricsPort))
+	if p := h.Config.MetricsPort; p != "" && p != "off" && p != "0" {
+		metricsRouter := gin.New()
+		metricsRouter.GET("/metrics", gin.WrapH(promhttp.Handler()))
+		log.Printf("metrics server starting at :%s", p)
+		go metricsRouter.Run(fmt.Sprintf(":%s", p))
+	}
 
 	router.GET("/", h.GetREADME)
 	router.GET("/favicon.ico", h.GetFavicon)
 	router.GET("/favicon.svg", h.GetFaviconSVG)
 	router.GET("/apple-touch-icon.png", h.GetAppleTouchIcon)
 	router.GET("/og-cover.png", h.GetOGCover)
+	// Liveness probe for Koyeb / load balancers: answers without touching
+	// the cache or Play Store. Registered before /:key so it is not a field lookup.
+	router.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
 	router.GET("/json", h.GetAllData)
 	router.GET("/:key", h.GetDataByKey)
 

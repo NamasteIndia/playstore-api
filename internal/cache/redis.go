@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"playstore-api/internal/metrics"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -17,8 +18,18 @@ type RedisCache struct {
 	stop   chan struct{}
 }
 
+// NewRedisCache connects to Redis. addr is either host:port or a full URL
+// (redis:// or rediss:// for TLS, e.g. Upstash), which may carry a password.
 func NewRedisCache(ctx context.Context, addr string) (*RedisCache, error) {
-	client := redis.NewClient(&redis.Options{Addr: addr})
+	opts := &redis.Options{Addr: addr}
+	if strings.HasPrefix(addr, "redis://") || strings.HasPrefix(addr, "rediss://") {
+		parsed, err := redis.ParseURL(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid redis URL: %w", err)
+		}
+		opts = parsed
+	}
+	client := redis.NewClient(opts)
 	_, err := client.Ping(ctx).Result()
 	if err != nil {
 		return nil, fmt.Errorf("redis ping failed: %w", err)
