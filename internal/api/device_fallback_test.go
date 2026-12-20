@@ -1,0 +1,103 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"playstore-api/internal/models"
+	"playstore-api/internal/playdevice"
+	"testing"
+)
+
+type fakeDevice struct {
+	calls int
+	v     playdevice.Version
+	err   error
+}
+
+func (f *fakeDevice) Version(_ context.Context, _ string) (playdevice.Version, error) {
+	f.calls++
+	return f.v, f.err
+}
+
+func pageWithVersion(version string) string {
+	// data[1][2][140][0][0][0] is the version on the page.
+	b, _ := json.Marshal(version)
+	row := make([]string, 141)
+	for i := range row {
+		row[i] = "null"
+	}
+	row[0] = `["Test App"]`
+	row[140] = `[[[` + string(b) + `]]]`
+	data := `[null,[null,null,[`
+	for i, r := range row {
+		if i > 0 {
+			data += ","
+		}
+		data += r
+	}
+	data += `]]]`
+	return "<html><script>AF_initDataCallback({key: 'ds:5', hash: '1', data:" + data + ", sideChannel: {}});</script></html>"
+}
+
+func getJSON(t *testing.T, h *Handler) models.PlaystoreData {
+	t.Helper()
+	w, c := newGET("/json?id=com.example")
+	h.GetAllData(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var d models.PlaystoreData
+	if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestVariesWithDeviceUsesDeviceVersion(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("Varies with device")))
+	})
+	dev := &fakeDevice{v: playdevice.Version{Name: "2.24.25.78", Code: 242578000}}
+	h.Device = dev
+	d := getJSON(t, h)
+	if d.Version != "2.24.25.78" || d.VersionCode != 242578000 {
+		t.Errorf("got version %q code %d", d.Version, d.VersionCode)
+	}
+	// Served from cache the second time, with no second device call.
+	if d := getJSON(t, h); d.Version != "2.24.25.78" || dev.calls != 1 {
+		t.Errorf("cached: version %q, device calls %d", d.Version, dev.calls)
+	}
+}
+
+func TestNumberedVersionSkipsDevice(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("15.299.7")))
+	})
+	dev := &fakeDevice{v: playdevice.Version{Name: "nope", Code: 1}}
+	h.Device = dev
+	d := getJSON(t, h)
+	if d.Version != "15.299.7" || d.VersionCode != 0 || dev.calls != 0 {
+		t.Errorf("got version %q code %d, device calls %d", d.Version, d.VersionCode, dev.calls)
+	}
+}
+
+func TestDeviceFailureKeepsPageText(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("Varies with device")))
+	})
+	h.Device = &fakeDevice{err: errors.New("boom")}
+	if d := getJSON(t, h); d.Version != "Varies with device" || d.VersionCode != 0 {
+		t.Errorf("got version %q code %d", d.Version, d.VersionCode)
+	}
+}
+
+func TestNoDeviceConfiguredKeepsPageText(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("Varies with device")))
+	})
+	if d := getJSON(t, h); d.Version != "Varies with device" {
+		t.Errorf("got version %q", d.Version)
+	}
+}

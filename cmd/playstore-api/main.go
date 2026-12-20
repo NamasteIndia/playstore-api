@@ -6,6 +6,7 @@ import (
 	"playstore-api/internal/api"
 	"playstore-api/internal/cache"
 	"playstore-api/internal/config"
+	"playstore-api/internal/playdevice"
 	"playstore-api/internal/scraper"
 )
 
@@ -30,6 +31,12 @@ func main() {
 
 	s := scraper.NewPlaystoreScraper()
 	h := api.NewHandler(s, c, cfg)
+	if cfg.PlayDeviceEmail != "" && cfg.PlayDeviceAASToken != "" {
+		h.Device = playdevice.New(cfg.PlayDeviceEmail, cfg.PlayDeviceAASToken, cfg.DefaultGeoLocation)
+		log.Printf("play device fallback: on, for apps whose page says \"Varies with device\"")
+	} else {
+		log.Printf("play device fallback: off (set PLAY_DEVICE_EMAIL and PLAY_DEVICE_AAS_TOKEN to turn it on)")
+	}
 	if err := api.Serve(cfg, h); err != nil {
 		log.Fatalf("server exited: %v", err)
 	}

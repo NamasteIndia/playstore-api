@@ -17,6 +17,11 @@ type Config struct {
 	GinMode            string
 	DefaultGeoLocation string
 	CacheTTL           time.Duration
+
+	// A spare Google account for Play's device API, used only when the web
+	// page says "Varies with device". Both empty: the fallback is off.
+	PlayDeviceEmail    string
+	PlayDeviceAASToken string
 }
 
 func LoadEnv() *Config {
@@ -59,6 +64,8 @@ func LoadEnv() *Config {
 		MetricsPort:        metricsPort,
 		DefaultGeoLocation: defaultGL,
 		CacheTTL:           cacheTTL,
+		PlayDeviceEmail:    os.Getenv("PLAY_DEVICE_EMAIL"),
+		PlayDeviceAASToken: os.Getenv("PLAY_DEVICE_AAS_TOKEN"),
 	}
 }
 
