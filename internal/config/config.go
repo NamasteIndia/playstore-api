@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -18,10 +19,38 @@ type Config struct {
 	DefaultGeoLocation string
 	CacheTTL           time.Duration
 
-	// A spare Google account for Play's device API, which then supplies every
-	// app's version. Both empty: versions come from the web page.
-	PlayDeviceEmail    string
-	PlayDeviceAASToken string
+	// Spare Google accounts for Play's device API, which then supplies every
+	// app's version. The first is PLAY_DEVICE_EMAIL / PLAY_DEVICE_AAS_TOKEN;
+	// backups, asked only when the ones before find nothing, are the same
+	// names with _2 up to _5. None set: versions come from the web page.
+	PlayDeviceAccounts []PlayDeviceAccount
+}
+
+// PlayDeviceAccount is one spare Google account: its email and AAS token.
+type PlayDeviceAccount struct {
+	Email, AASToken string
+}
+
+const maxPlayDeviceAccounts = 5
+
+func playDeviceAccounts() []PlayDeviceAccount {
+	var out []PlayDeviceAccount
+	for i := 1; i <= maxPlayDeviceAccounts; i++ {
+		suffix := ""
+		if i > 1 {
+			suffix = "_" + strconv.Itoa(i)
+		}
+		email, token := os.Getenv("PLAY_DEVICE_EMAIL"+suffix), os.Getenv("PLAY_DEVICE_AAS_TOKEN"+suffix)
+		if email == "" && token == "" {
+			continue
+		}
+		if email == "" || token == "" {
+			log.Printf("PLAY_DEVICE_EMAIL%[1]s and PLAY_DEVICE_AAS_TOKEN%[1]s must both be set; skipping that account", suffix)
+			continue
+		}
+		out = append(out, PlayDeviceAccount{Email: email, AASToken: token})
+	}
+	return out
 }
 
 func LoadEnv() *Config {
@@ -64,8 +93,7 @@ func LoadEnv() *Config {
 		MetricsPort:        metricsPort,
 		DefaultGeoLocation: defaultGL,
 		CacheTTL:           cacheTTL,
-		PlayDeviceEmail:    os.Getenv("PLAY_DEVICE_EMAIL"),
-		PlayDeviceAASToken: os.Getenv("PLAY_DEVICE_AAS_TOKEN"),
+		PlayDeviceAccounts: playDeviceAccounts(),
 	}
 }
 

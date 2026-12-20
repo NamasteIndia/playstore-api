@@ -31,9 +31,13 @@ func main() {
 
 	s := scraper.NewPlaystoreScraper()
 	h := api.NewHandler(s, c, cfg)
-	if cfg.PlayDeviceEmail != "" && cfg.PlayDeviceAASToken != "" {
-		h.Device = playdevice.New(cfg.PlayDeviceEmail, cfg.PlayDeviceAASToken, cfg.DefaultGeoLocation)
-		log.Printf("play device versions: on, every version is asked as a Pixel 8 would")
+	if n := len(cfg.PlayDeviceAccounts); n > 0 {
+		var chain playdevice.Chain
+		for _, a := range cfg.PlayDeviceAccounts {
+			chain = append(chain, playdevice.New(a.Email, a.AASToken, cfg.DefaultGeoLocation))
+		}
+		h.Device = chain
+		log.Printf("play device versions: on, every version is asked as a Pixel 8 would (%d account(s), tried in order)", n)
 	} else {
 		log.Printf("play device versions: off, versions come from the web page (set PLAY_DEVICE_EMAIL and PLAY_DEVICE_AAS_TOKEN to turn it on)")
 	}
