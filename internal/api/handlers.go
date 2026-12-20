@@ -58,7 +58,9 @@ var (
 // plain hyphen join, and the namespace keeps our entries separate from any
 // other consumer of the shared Redis database.
 func cacheKey(packageID, gl string) string {
-	return fmt.Sprintf("playstore:v1:%d:%s:%d:%s", len(packageID), packageID, len(gl), gl)
+	// v2: versions now come from the device API; v1 entries (page versions,
+	// some cached for a day after a failed device sign-in) are left to expire.
+	return fmt.Sprintf("playstore:v2:%d:%s:%d:%s", len(packageID), packageID, len(gl), gl)
 }
 
 type Handler struct {
