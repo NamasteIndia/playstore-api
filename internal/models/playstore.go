@@ -10,8 +10,9 @@ type PlaystoreData struct {
 	PackageID string `json:"packageID" shields:"Package ID"`
 	Name      string `json:"name" shields:"Name"`
 	Version   string `json:"version" shields:"Version"`
-	// Set only when the version came from Play's device API (see playdevice):
-	// the build code a phone would install. 0 when the web page gave a number.
+	// Set when the version came from Play's device API (see playdevice):
+	// the build code a phone would install. Omitted when the device API is
+	// off or its lookup failed, and version is then the web page's text.
 	VersionCode         int64    `json:"versionCode,omitempty" shields:"Version Code"`
 	Downloads           string   `json:"downloads" shields:"Downloads"`
 	DownloadsExact      float64  `json:"downloadsExact" shields:"Downloads"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -13,7 +14,6 @@ import (
 	"playstore-api/internal/playdevice"
 	"playstore-api/internal/scraper"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,10 +25,12 @@ const (
 	scrapeTimeout = 15 * time.Second
 	// How long to allow a cache write, once it is no longer tied to the request.
 	cacheWriteTimeout = 5 * time.Second
-	// How long the device-API fallback may take within a scrape. A cold
+	// How long the device-API lookup may take within a scrape. A cold
 	// start signs the device in first (four round trips), so it needs more
 	// than a single lookup; a failure only leaves "Varies with device".
 	deviceVersionTimeout = 10 * time.Second
+	// How long a result whose device lookup failed stays cached.
+	deviceRetryTTL = 10 * time.Minute
 	// How many scrapes may run at once. The scrape is detached from the
 	// caller, so without this bound one client spraying unique ids commits
 	// unbounded upstream fetches, buffers and goroutines to the process.
@@ -56,7 +58,9 @@ var (
 // plain hyphen join, and the namespace keeps our entries separate from any
 // other consumer of the shared Redis database.
 func cacheKey(packageID, gl string) string {
-	return fmt.Sprintf("playstore:v1:%d:%s:%d:%s", len(packageID), packageID, len(gl), gl)
+	// v2: versions now come from the device API; v1 entries (page versions,
+	// some cached for a day after a failed device sign-in) are left to expire.
+	return fmt.Sprintf("playstore:v2:%d:%s:%d:%s", len(packageID), packageID, len(gl), gl)
 }
 
 type Handler struct {
@@ -70,8 +74,9 @@ type Handler struct {
 	// Caps concurrently running scrapes (see maxConcurrentScrapes).
 	scrapeSem chan struct{}
 
-	// Optional: asks Play's device API for the exact version when the web
-	// page gives none ("Varies with device"). Nil turns the fallback off.
+	// Optional: Play's device API, asked for every app's version, so the
+	// answer is what a phone gets rather than the web page's text (which says
+	// "Varies with device" for many apps). Nil means the page's version.
 	Device VersionSource
 }
 
@@ -236,7 +241,13 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 		h.markFailed(cacheID)
 		return nil, http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
 	}
-	h.fillDeviceVersion(ctx, data)
+	ttl := h.Config.CacheTTL
+	if !h.fillDeviceVersion(ctx, data) && ttl > deviceRetryTTL {
+		// The page's version stands in for the device's. Keep it only
+		// briefly, so the exact version replaces it once the device lookup
+		// works again (a fixed token, a Play hiccup over).
+		ttl = deviceRetryTTL
+	}
 
 	b, err := json.Marshal(*data)
 	if err != nil {
@@ -251,7 +262,7 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 	// causes those disconnects, which keeps every subsequent request a miss.
 	cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
 	defer cancel()
-	if err := h.Cache.Set(cacheCtx, cacheID, string(b), h.Config.CacheTTL); err != nil {
+	if err := h.Cache.Set(cacheCtx, cacheID, string(b), ttl); err != nil {
 		// The response is still valid and worth returning without the cache write.
 		log.Printf("failed to cache data for %q: %s", cacheID, err)
 	}
@@ -259,23 +270,24 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 	return data, http.StatusOK, nil
 }
 
-// fillDeviceVersion replaces a version the web page did not give as a number
-// ("Varies with device", or empty) with the one Play's device API reports.
-// Best effort: on any failure the page's text stays as it was.
-func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreData) {
-	if h.Device == nil || hasDigit(data.Version) {
-		return
+// fillDeviceVersion sets the version to the one Play's device API reports,
+// for every app, whatever the web page said. If the device lookup fails,
+// the page's version (a number or "Varies with device") is kept and it
+// reports false. With no device API configured it reports true: the page's
+// version is then the answer, not a stand-in.
+func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreData) bool {
+	if h.Device == nil {
+		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
 	defer cancel()
 	v, err := h.Device.Version(ctx, data.PackageID)
 	if err != nil {
-		log.Printf("device version for %q: %s", data.PackageID, err)
-		return
+		log.Printf("device version for %q (keeping the page's %q): %s", data.PackageID, data.Version, err)
+		// Play has no build of this app for the device: a real answer,
+		// cached like any other.
+		return errors.Is(err, playdevice.ErrNotFound)
 	}
 	data.Version, data.VersionCode = v.Name, v.Code
-}
-
-func hasDigit(s string) bool {
-	return strings.ContainsAny(s, "0123456789")
+	return true
 }
