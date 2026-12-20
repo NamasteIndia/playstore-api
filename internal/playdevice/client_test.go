@@ -121,12 +121,12 @@ func TestVersionNotFound(t *testing.T) {
 
 func TestFailedSignInBacksOff(t *testing.T) {
 	fp := &fakePlay{badAuth: true}
-	c := New("a@example.com", "aas", "US").WithTransport(fp)
+	c := New("a@example.com", "aas_et/SECRET123", "US").WithTransport(fp)
 	_, err := c.Version(context.Background(), "com.whatsapp")
 	if err == nil || !strings.Contains(err.Error(), "BadAuthentication") {
 		t.Fatalf("got %v", err)
 	}
-	if strings.Contains(err.Error(), "aas") {
+	if strings.Contains(err.Error(), "SECRET123") {
 		t.Errorf("error leaks the token: %v", err)
 	}
 	n := len(fp.paths)

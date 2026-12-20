@@ -8,6 +8,7 @@ import (
 	"playstore-api/internal/models"
 	"playstore-api/internal/playdevice"
 	"testing"
+	"time"
 )
 
 type fakeDevice struct {
@@ -111,5 +112,39 @@ func TestNoDeviceConfiguredKeepsPageText(t *testing.T) {
 	})
 	if d := getJSON(t, h); d.Version != "Varies with device" {
 		t.Errorf("got version %q", d.Version)
+	}
+}
+
+// ttlCache records each key's TTL.
+type ttlCache struct {
+	*fakeCache
+	ttls map[string]time.Duration
+}
+
+func (c *ttlCache) Set(ctx context.Context, key, value string, ttl time.Duration) error {
+	c.ttls[key] = ttl
+	return c.fakeCache.Set(ctx, key, value, ttl)
+}
+
+func TestDeviceFailureIsCachedBriefly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want time.Duration
+	}{
+		{"failure", errors.New("BadAuthentication"), deviceRetryTTL},
+		{"not offered to the device", playdevice.ErrNotFound, time.Hour},
+		{"success", nil, time.Hour},
+	} {
+		h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(pageWithVersion("Varies with device")))
+		})
+		tc2 := &ttlCache{fakeCache: newFakeCache(), ttls: map[string]time.Duration{}}
+		h.Cache = tc2
+		h.Device = &fakeDevice{v: playdevice.Version{Name: "1.2.3", Code: 123}, err: tc.err}
+		getJSON(t, h)
+		if got := tc2.ttls[cacheKey("com.example", "US")]; got != tc.want {
+			t.Errorf("%s: cached for %s, want %s", tc.name, got, tc.want)
+		}
 	}
 }

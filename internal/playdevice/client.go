@@ -266,6 +266,10 @@ func (c *Client) playToken(ctx context.Context, gsfID string) (string, error) {
 	// The body's "Error=" line (e.g. BadAuthentication) is safe to report.
 	for _, line := range strings.Split(string(body), "\n") {
 		if k, v, ok := strings.Cut(line, "="); ok && k == "Error" {
+			if v == "BadAuthentication" {
+				return "", fmt.Errorf("status %d: %s (Google refused PLAY_DEVICE_AAS_TOKEN for PLAY_DEVICE_EMAIL: "+
+					"it must be the aas_et/... token issued for exactly that account, and is revoked by a password change or sign-out)", status, v)
+			}
 			return "", fmt.Errorf("status %d: %s", status, v)
 		}
 	}
