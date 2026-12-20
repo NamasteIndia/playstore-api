@@ -137,6 +137,8 @@ Use a spare Google account made for this, never your main one: Play can rate-lim
 
 The token lasts until you change the account's password or sign it out under Google Account → Security → Your devices.
 
+A one-time `oauth2_4/...` sign-in token (the `oauth_token` cookie from Google's embedded sign-in page) works too: the API trades it for the lasting token on first use. It can't be traded twice, though, so after a restart it fails. Prefer the `aas_et/...` token. Spaces, line breaks or quotes pasted around either value are ignored.
+
 ## Develop
 
 ```bash

@@ -40,6 +40,15 @@ func (f *fakePlay) RoundTrip(r *http.Request) (*http.Response, error) {
 		write(&gpproto.AndroidCheckinResponse{AndroidId: &id})
 	case "/auth":
 		b, _ := io.ReadAll(r.Body)
+		if form, _ := url.ParseQuery(string(b)); form.Get("ACCESS_TOKEN") == "1" {
+			if strings.HasPrefix(form.Get("Token"), "oauth2_4/") {
+				w.Write([]byte("Token=aas_et/traded\nEmail=a@example.com\n"))
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte("Error=BadAuthentication\n"))
+			}
+			break
+		}
 		f.authBody = string(b)
 		if f.badAuth {
 			w.WriteHeader(http.StatusForbidden)
@@ -135,5 +144,29 @@ func TestFailedSignInBacksOff(t *testing.T) {
 	}
 	if len(fp.paths) != n {
 		t.Errorf("signed in again during back-off")
+	}
+}
+
+func TestSignInTokenIsTradedForAAS(t *testing.T) {
+	fp := &fakePlay{}
+	c := New("a@example.com", "oauth2_4/once", "US").WithTransport(fp)
+	if _, err := c.Version(context.Background(), "com.whatsapp"); err != nil {
+		t.Fatal(err)
+	}
+	form, _ := url.ParseQuery(fp.authBody)
+	if form.Get("Token") != "aas_et/traded" {
+		t.Errorf("Play token asked with %q, want the traded AAS token", form.Get("Token"))
+	}
+}
+
+func TestPastedValuesAreCleaned(t *testing.T) {
+	fp := &fakePlay{}
+	c := New(" a@example.com\n", "\"aas_et/secret\" \n", "US").WithTransport(fp)
+	if _, err := c.Version(context.Background(), "com.whatsapp"); err != nil {
+		t.Fatal(err)
+	}
+	form, _ := url.ParseQuery(fp.authBody)
+	if form.Get("Token") != "aas_et/secret" || form.Get("email") != "a@example.com" {
+		t.Errorf("auth form: %v", form)
 	}
 }

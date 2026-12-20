@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -74,6 +75,7 @@ type session struct {
 // New returns a client for the given account. country is an ISO code such as
 // "US"; it sets the account's store country for the sign-in.
 func New(email, aasToken, country string) *Client {
+	email, aasToken = cleanSecret(email), cleanSecret(aasToken)
 	country = strings.ToLower(country)
 	if country == "" {
 		country = "us"
@@ -165,6 +167,18 @@ func (c *Client) signIn(ctx context.Context) (*session, error) {
 	s.gsfID = fmt.Sprintf("%x", checkin.GetAndroidId())
 	s.checkinToken = checkin.GetDeviceCheckinConsistencyToken()
 
+	if strings.HasPrefix(c.aasToken, "oauth2_4/") {
+		// A one-time sign-in token (the oauth_token cookie from Google's
+		// embedded sign-in page). Trade it for the account's lasting AAS
+		// token, kept in memory: the sign-in token cannot be used twice, so a
+		// restart needs a fresh one, or the aas_et/... token configured.
+		aas, err := c.exchangeSignInToken(ctx, s.gsfID)
+		if err != nil {
+			return nil, fmt.Errorf("trading the oauth2_4 sign-in token: %w", err)
+		}
+		c.aasToken = aas
+		log.Printf("playdevice: traded the one-time oauth2_4 sign-in token for an AAS token; after a restart, set PLAY_DEVICE_AAS_TOKEN to an aas_et/... token or a fresh oauth2_4 one")
+	}
 	if s.authToken, err = c.playToken(ctx, s.gsfID); err != nil {
 		return nil, fmt.Errorf("token: %w", err)
 	}
@@ -246,9 +260,64 @@ func (c *Client) playToken(ctx context.Context, gsfID string) (string, error) {
 	}
 	// Sent as a form body, not in the URL, so the token never lands in a
 	// proxy's or Google's request-line logs.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/auth", strings.NewReader(form.Encode()))
+	vals, status, err := c.authForm(ctx, gsfID, form)
 	if err != nil {
 		return "", err
+	}
+	if t := vals["Auth"]; t != "" {
+		return t, nil
+	}
+	if e := vals["Error"]; e == "BadAuthentication" {
+		return "", fmt.Errorf("status %d: %s (Google refused PLAY_DEVICE_AAS_TOKEN for PLAY_DEVICE_EMAIL: "+
+			"it must be the aas_et/... token issued for exactly that account, and is revoked by a password change or sign-out)", status, e)
+	} else if e != "" {
+		return "", fmt.Errorf("status %d: %s", status, e)
+	}
+	return "", fmt.Errorf("status %d: no token in response", status)
+}
+
+// exchangeSignInToken trades a one-time oauth2_4/... sign-in token for the
+// account's AAS token, as Android's add-account flow does.
+func (c *Client) exchangeSignInToken(ctx context.Context, gsfID string) (string, error) {
+	b := c.device.Build
+	form := url.Values{
+		"accountType":                  {"HOSTED_OR_GOOGLE"},
+		"Email":                        {c.email},
+		"has_permission":               {"1"},
+		"add_account":                  {"1"},
+		"ACCESS_TOKEN":                 {"1"},
+		"Token":                        {c.aasToken},
+		"service":                      {"ac2dm"},
+		"source":                       {"android"},
+		"androidId":                    {gsfID},
+		"device_country":               {c.country},
+		"operatorCountry":              {c.country},
+		"lang":                         {strings.ReplaceAll(c.locale, "_", "-")},
+		"sdk_version":                  {strconv.Itoa(int(b.GetSdkVersion()))},
+		"google_play_services_version": {strconv.Itoa(int(b.GetGoogleServices()))},
+		"client_sig":                   {clientSig},
+		"callerSig":                    {clientSig},
+		"droidguard_results":           {"dummy123"},
+	}
+	vals, status, err := c.authForm(ctx, gsfID, form)
+	if err != nil {
+		return "", err
+	}
+	if t := vals["Token"]; strings.HasPrefix(t, "aas_et/") {
+		return t, nil
+	}
+	if e := vals["Error"]; e != "" {
+		return "", fmt.Errorf("status %d: %s (the sign-in token works once and expires within minutes)", status, e)
+	}
+	return "", fmt.Errorf("status %d: no AAS token in response", status)
+}
+
+// authForm posts a form to Google's account endpoint and parses its
+// key=value lines.
+func (c *Client) authForm(ctx context.Context, gsfID string, form url.Values) (map[string]string, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/auth", strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("app", "com.google.android.gms")
@@ -256,24 +325,25 @@ func (c *Client) playToken(ctx context.Context, gsfID string) (string, error) {
 	req.Header.Set("User-Agent", c.device.GetAuthUserAgent())
 	body, status, err := c.do(req)
 	if err != nil {
-		return "", err
+		return nil, status, err
 	}
+	vals := map[string]string{}
 	for _, line := range strings.Split(string(body), "\n") {
-		if k, v, ok := strings.Cut(line, "="); ok && k == "Auth" && v != "" {
-			return v, nil
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			vals[k] = v
 		}
 	}
-	// The body's "Error=" line (e.g. BadAuthentication) is safe to report.
-	for _, line := range strings.Split(string(body), "\n") {
-		if k, v, ok := strings.Cut(line, "="); ok && k == "Error" {
-			if v == "BadAuthentication" {
-				return "", fmt.Errorf("status %d: %s (Google refused PLAY_DEVICE_AAS_TOKEN for PLAY_DEVICE_EMAIL: "+
-					"it must be the aas_et/... token issued for exactly that account, and is revoked by a password change or sign-out)", status, v)
-			}
-			return "", fmt.Errorf("status %d: %s", status, v)
-		}
+	return vals, status, nil
+}
+
+// cleanSecret drops what pasting into a dashboard tends to add: spaces,
+// line breaks and surrounding quotes.
+func cleanSecret(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
+		v = strings.TrimSpace(v[1 : len(v)-1])
 	}
-	return "", fmt.Errorf("status %d: no token in response", status)
+	return v
 }
 
 // fdfe calls one of Play's device endpoints with the headers a phone sends.
