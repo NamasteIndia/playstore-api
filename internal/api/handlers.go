@@ -10,8 +10,10 @@ import (
 	"playstore-api/internal/cache"
 	"playstore-api/internal/config"
 	"playstore-api/internal/models"
+	"playstore-api/internal/playdevice"
 	"playstore-api/internal/scraper"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +25,10 @@ const (
 	scrapeTimeout = 15 * time.Second
 	// How long to allow a cache write, once it is no longer tied to the request.
 	cacheWriteTimeout = 5 * time.Second
+	// How long the device-API fallback may take within a scrape. A cold
+	// start signs the device in first (four round trips), so it needs more
+	// than a single lookup; a failure only leaves "Varies with device".
+	deviceVersionTimeout = 10 * time.Second
 	// How many scrapes may run at once. The scrape is detached from the
 	// caller, so without this bound one client spraying unique ids commits
 	// unbounded upstream fetches, buffers and goroutines to the process.
@@ -63,6 +69,15 @@ type Handler struct {
 
 	// Caps concurrently running scrapes (see maxConcurrentScrapes).
 	scrapeSem chan struct{}
+
+	// Optional: asks Play's device API for the exact version when the web
+	// page gives none ("Varies with device"). Nil turns the fallback off.
+	Device VersionSource
+}
+
+// VersionSource returns the version Play would install on a phone.
+type VersionSource interface {
+	Version(ctx context.Context, packageID string) (playdevice.Version, error)
 }
 
 // scrapeResult carries the status code alongside the payload, since
@@ -221,6 +236,7 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 		h.markFailed(cacheID)
 		return nil, http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
 	}
+	h.fillDeviceVersion(ctx, data)
 
 	b, err := json.Marshal(*data)
 	if err != nil {
@@ -241,4 +257,25 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 	}
 
 	return data, http.StatusOK, nil
+}
+
+// fillDeviceVersion replaces a version the web page did not give as a number
+// ("Varies with device", or empty) with the one Play's device API reports.
+// Best effort: on any failure the page's text stays as it was.
+func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreData) {
+	if h.Device == nil || hasDigit(data.Version) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
+	defer cancel()
+	v, err := h.Device.Version(ctx, data.PackageID)
+	if err != nil {
+		log.Printf("device version for %q: %s", data.PackageID, err)
+		return
+	}
+	data.Version, data.VersionCode = v.Name, v.Code
+}
+
+func hasDigit(s string) bool {
+	return strings.ContainsAny(s, "0123456789")
 }

@@ -7,9 +7,12 @@ import (
 )
 
 type PlaystoreData struct {
-	PackageID           string   `json:"packageID" shields:"Package ID"`
-	Name                string   `json:"name" shields:"Name"`
-	Version             string   `json:"version" shields:"Version"`
+	PackageID string `json:"packageID" shields:"Package ID"`
+	Name      string `json:"name" shields:"Name"`
+	Version   string `json:"version" shields:"Version"`
+	// Set only when the version came from Play's device API (see playdevice):
+	// the build code a phone would install. 0 when the web page gave a number.
+	VersionCode         int64    `json:"versionCode,omitempty" shields:"Version Code"`
 	Downloads           string   `json:"downloads" shields:"Downloads"`
 	DownloadsExact      float64  `json:"downloadsExact" shields:"Downloads"`
 	LastUpdated         string   `json:"lastUpdated" shields:"Last Updated On"`
@@ -105,6 +108,8 @@ func (p *PlaystoreData) GetField(key string) (string, string) {
 		switch field.Kind() {
 		case reflect.String:
 			return label, field.String()
+		case reflect.Int64:
+			return label, strconv.FormatInt(field.Int(), 10)
 		case reflect.Float64:
 			return label, strconv.FormatFloat(field.Float(), 'f', -1, 64)
 		case reflect.Slice:
