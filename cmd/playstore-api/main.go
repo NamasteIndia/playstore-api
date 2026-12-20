@@ -33,9 +33,9 @@ func main() {
 	h := api.NewHandler(s, c, cfg)
 	if cfg.PlayDeviceEmail != "" && cfg.PlayDeviceAASToken != "" {
 		h.Device = playdevice.New(cfg.PlayDeviceEmail, cfg.PlayDeviceAASToken, cfg.DefaultGeoLocation)
-		log.Printf("play device fallback: on, for apps whose page says \"Varies with device\"")
+		log.Printf("play device versions: on, every version is asked as a Pixel 8 would")
 	} else {
-		log.Printf("play device fallback: off (set PLAY_DEVICE_EMAIL and PLAY_DEVICE_AAS_TOKEN to turn it on)")
+		log.Printf("play device versions: off, versions come from the web page (set PLAY_DEVICE_EMAIL and PLAY_DEVICE_AAS_TOKEN to turn it on)")
 	}
 	if err := api.Serve(cfg, h); err != nil {
 		log.Fatalf("server exited: %v", err)

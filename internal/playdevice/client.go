@@ -52,8 +52,8 @@ type Version struct {
 }
 
 // Client is safe for concurrent use. Calls run one at a time: the session (the
-// device's Play identity and tokens) is shared state, and the fallback is meant
-// to run rarely.
+// device's Play identity and tokens) is shared state, and one
+// lookup per uncached app is light.
 type Client struct {
 	httpc    *http.Client
 	email    string

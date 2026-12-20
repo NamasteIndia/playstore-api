@@ -13,7 +13,6 @@ import (
 	"playstore-api/internal/playdevice"
 	"playstore-api/internal/scraper"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,7 +24,7 @@ const (
 	scrapeTimeout = 15 * time.Second
 	// How long to allow a cache write, once it is no longer tied to the request.
 	cacheWriteTimeout = 5 * time.Second
-	// How long the device-API fallback may take within a scrape. A cold
+	// How long the device-API lookup may take within a scrape. A cold
 	// start signs the device in first (four round trips), so it needs more
 	// than a single lookup; a failure only leaves "Varies with device".
 	deviceVersionTimeout = 10 * time.Second
@@ -70,8 +69,9 @@ type Handler struct {
 	// Caps concurrently running scrapes (see maxConcurrentScrapes).
 	scrapeSem chan struct{}
 
-	// Optional: asks Play's device API for the exact version when the web
-	// page gives none ("Varies with device"). Nil turns the fallback off.
+	// Optional: Play's device API, asked for every app's version, so the
+	// answer is what a phone gets rather than the web page's text (which says
+	// "Varies with device" for many apps). Nil means the page's version.
 	Device VersionSource
 }
 
@@ -259,23 +259,19 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 	return data, http.StatusOK, nil
 }
 
-// fillDeviceVersion replaces a version the web page did not give as a number
-// ("Varies with device", or empty) with the one Play's device API reports.
-// Best effort: on any failure the page's text stays as it was.
+// fillDeviceVersion sets the version to the one Play's device API reports,
+// for every app, whatever the web page said. If the device lookup fails,
+// the page's version (a number or "Varies with device") is kept.
 func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreData) {
-	if h.Device == nil || hasDigit(data.Version) {
+	if h.Device == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
 	defer cancel()
 	v, err := h.Device.Version(ctx, data.PackageID)
 	if err != nil {
-		log.Printf("device version for %q: %s", data.PackageID, err)
+		log.Printf("device version for %q (keeping the page's %q): %s", data.PackageID, data.Version, err)
 		return
 	}
 	data.Version, data.VersionCode = v.Name, v.Code
-}
-
-func hasDigit(s string) bool {
-	return strings.ContainsAny(s, "0123456789")
 }

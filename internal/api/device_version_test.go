@@ -71,15 +71,27 @@ func TestVariesWithDeviceUsesDeviceVersion(t *testing.T) {
 	}
 }
 
-func TestNumberedVersionSkipsDevice(t *testing.T) {
+// The device answer wins even when the page shows a number: it is what a
+// phone installs, and the page can lag behind or show another build's version.
+func TestNumberedVersionStillUsesDevice(t *testing.T) {
 	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(pageWithVersion("15.299.7")))
 	})
-	dev := &fakeDevice{v: playdevice.Version{Name: "nope", Code: 1}}
+	dev := &fakeDevice{v: playdevice.Version{Name: "15.300.2", Code: 1530002}}
 	h.Device = dev
 	d := getJSON(t, h)
-	if d.Version != "15.299.7" || d.VersionCode != 0 || dev.calls != 0 {
+	if d.Version != "15.300.2" || d.VersionCode != 1530002 || dev.calls != 1 {
 		t.Errorf("got version %q code %d, device calls %d", d.Version, d.VersionCode, dev.calls)
+	}
+}
+
+func TestDeviceFailureKeepsPageNumber(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("15.299.7")))
+	})
+	h.Device = &fakeDevice{err: errors.New("boom")}
+	if d := getJSON(t, h); d.Version != "15.299.7" || d.VersionCode != 0 {
+		t.Errorf("got version %q code %d", d.Version, d.VersionCode)
 	}
 }
 

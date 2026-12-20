@@ -72,7 +72,7 @@ All **24 fields**, in one object, scraped on demand and cached. The [playground]
 
 Any response field works as `<field>` — `version`, `downloads`, `downloadsExact`, `rating`, `noOfUsersRated`, `lastUpdated`, `launchDate`, `developer`, `category`, and the rest of the 24.
 
-**Exact versions for "Varies with device".** Many big apps ship several builds, so their Play page shows no version number. Set `PLAY_DEVICE_EMAIL` and `PLAY_DEVICE_AAS_TOKEN` (a spare Google account) and, for those apps only, the API asks Play's device API as a Pixel 8 on Android 14 (arm64) would. `version` then holds the exact version that phone gets, and `versionCode` its build code. `versionCode` is left out whenever the page already gave a number. If the device lookup fails, `version` stays `"Varies with device"`.
+**Versions as a phone sees them.** Many big apps ship several builds, so their Play page shows "Varies with device" instead of a number. Set `PLAY_DEVICE_EMAIL` and `PLAY_DEVICE_AAS_TOKEN` (a spare Google account) and every lookup asks Play's device API as a Pixel 8 on Android 14 (arm64) would. `version` then holds the exact version that phone gets, for every app, and `versionCode` its build code. If the device lookup fails, `version` falls back to the page's text and `versionCode` is left out.
 
 ## Badges in your README
 
@@ -133,7 +133,7 @@ Use a spare Google account made for this, never your main one: Play can rate-lim
 
 1. On an Android phone, install the [Authenticator](https://github.com/whyorean/Authenticator) app, sign in with the spare account, and copy the token it shows. It starts with `aas_et/`.
 2. In Koyeb, add two secrets: `PLAY_DEVICE_EMAIL` (the account's address) and `PLAY_DEVICE_AAS_TOKEN` (the token). Then redeploy.
-3. The log says `play device fallback: on`. Request an app whose page says "Varies with device" and check that `version` is a number. Cached answers refresh after `CACHE_TTL`.
+3. The log says `play device versions: on`. Request an app whose page says "Varies with device" and check that `version` is a number and `versionCode` is present. Cached answers refresh after `CACHE_TTL`.
 
 The token lasts until you change the account's password or sign it out under Google Account → Security → Your devices.
 
@@ -146,7 +146,7 @@ go test ./...                  # unit + security regression suites
 
 ## Notes
 
-- Unofficial — this reads public Play Store pages (and, when configured, Play's device API for "Varies with device" apps only); be gentle, the cache does the rest.
+- Unofficial — this reads public Play Store pages (and, when configured, Play's device API for every app's version); be gentle, the cache does the rest.
 - `rating` / `noOfUsersRated` can be `0` for the default region; use `&gl=CC`.
 - New package IDs trigger a live scrape on first request; subsequent hits are cached.
 

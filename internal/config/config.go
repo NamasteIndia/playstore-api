@@ -18,8 +18,8 @@ type Config struct {
 	DefaultGeoLocation string
 	CacheTTL           time.Duration
 
-	// A spare Google account for Play's device API, used only when the web
-	// page says "Varies with device". Both empty: the fallback is off.
+	// A spare Google account for Play's device API, which then supplies every
+	// app's version. Both empty: versions come from the web page.
 	PlayDeviceEmail    string
 	PlayDeviceAASToken string
 }
