@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"playstore-api/internal/models"
 	"playstore-api/internal/playdevice"
+	"strings"
 	"testing"
 	"time"
 )
@@ -168,5 +169,54 @@ func TestSameDeviceVersionAddsCode(t *testing.T) {
 	h.Device = &fakeDevice{v: playdevice.Version{Name: "2.4.7", Code: 247}}
 	if d := getJSON(t, h); d.Version != "2.4.7" || d.VersionCode != 247 {
 		t.Errorf("got version %q code %d", d.Version, d.VersionCode)
+	}
+}
+
+// A later lookup that sees an older release (rollout bucket, a device
+// timeout leaving the page's older text) must not step the answer back.
+func TestAnswerNeverStepsBack(t *testing.T) {
+	page := "5.6.1"
+	h, fc, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion(page)))
+	})
+	dev := &fakeDevice{v: playdevice.Version{Name: "5.7.0", Code: 570}}
+	h.Device = dev
+	if d := getJSON(t, h); d.Version != "5.7.0" || d.VersionCode != 570 {
+		t.Fatalf("first: %q %d", d.Version, d.VersionCode)
+	}
+	// Next scrape: the device lookup fails, so only the page's 5.6.1 is known.
+	fc.mu.Lock()
+	delete(fc.store, cacheKey("com.example", "US"))
+	fc.mu.Unlock()
+	dev.err = errors.New("timeout")
+	if d := getJSON(t, h); d.Version != "5.7.0" || d.VersionCode != 570 {
+		t.Errorf("after a failed lookup: %q %d, want 5.7.0 570", d.Version, d.VersionCode)
+	}
+	// A real newer release still comes through.
+	fc.mu.Lock()
+	delete(fc.store, cacheKey("com.example", "US"))
+	fc.mu.Unlock()
+	dev.err, dev.v = nil, playdevice.Version{Name: "5.8.0", Code: 580}
+	if d := getJSON(t, h); d.Version != "5.8.0" {
+		t.Errorf("newer release: %q", d.Version)
+	}
+}
+
+// The highest version is shared across countries.
+func TestHighestIsSharedAcrossCountries(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("gl") == "GB" {
+			w.Write([]byte(pageWithVersion("5.0.1")))
+			return
+		}
+		w.Write([]byte(pageWithVersion("5.1.1")))
+	})
+	if d := getJSON(t, h); d.Version != "5.1.1" {
+		t.Fatalf("US: %q", d.Version)
+	}
+	w, c := newGET("/json?id=com.example&gl=GB")
+	h.GetAllData(c)
+	if !strings.Contains(w.Body.String(), `"version":"5.1.1"`) {
+		t.Errorf("GB: %s", w.Body.String())
 	}
 }
