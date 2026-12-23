@@ -188,27 +188,28 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 		return &data, http.StatusOK, nil
 	}
 
-	// Detached for the same reason as the cache write in scrape: work already
-	// in flight should finish and populate the cache even if the caller has
-	// gone away. Bounded so a slow upstream cannot pin the goroutine, and its
-	// multi-megabyte buffers, indefinitely.
-	scrapeCtx, cancelScrape := context.WithTimeout(context.WithoutCancel(c.Request.Context()), scrapeTimeout)
-	defer cancelScrape()
-
-	// Bound concurrent scrapes: the work below is detached from the caller,
-	// so a saturated service sheds new fetch work instead of accumulating it.
-	select {
-	case h.scrapeSem <- struct{}{}:
-		defer func() { <-h.scrapeSem }()
-	case <-time.After(upstreamWaitTimeout):
-		return nil, http.StatusTooManyRequests, fmt.Errorf("upstream busy, retry shortly")
-	}
-
 	// Collapse concurrent misses for the same key into one scrape. A popular
 	// package requested by many clients at once, or any traffic arriving
 	// against a cold cache, would otherwise fetch and parse the same page
 	// once per caller.
 	res, err, _ := h.scrapes.Do(cacheID, func() (interface{}, error) {
+		// Bound concurrent scrapes: the work below is detached from the caller,
+		// so a saturated service sheds new fetch work instead of accumulating it.
+		// The slot is taken here, once per scrape: callers waiting for the same
+		// app must not use up the slots other apps need.
+		select {
+		case h.scrapeSem <- struct{}{}:
+			defer func() { <-h.scrapeSem }()
+		case <-time.After(upstreamWaitTimeout):
+			return scrapeResult{code: http.StatusTooManyRequests}, fmt.Errorf("upstream busy, retry shortly")
+		}
+
+		// Detached for the same reason as the cache write in scrape: work already
+		// in flight should finish and populate the cache even if the caller has
+		// gone away. Bounded so a slow upstream cannot pin the goroutine, and its
+		// multi-megabyte buffers, indefinitely.
+		scrapeCtx, cancelScrape := context.WithTimeout(context.WithoutCancel(c.Request.Context()), scrapeTimeout)
+		defer cancelScrape()
 		data, code, err := h.scrape(scrapeCtx, packageID, gl, cacheID)
 		return scrapeResult{data: data, code: code}, err
 	})

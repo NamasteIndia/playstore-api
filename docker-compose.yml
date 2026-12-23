@@ -9,7 +9,7 @@ services:
       - METRICS_PORT=5004
       - GIN_MODE=release
       - DEFAULT_GL=US
-      - CACHE_TTL=24h
+      - CACHE_TTL=6h
       # If you constrain this container's memory, also set GOMEMLIMIT to a
       # value below that cap. Go does not read cgroup limits, so without it
       # the heap grows past the cap and the kernel OOM-kills the process.

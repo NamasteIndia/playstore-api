@@ -109,7 +109,9 @@ docker run -d -p 8000:8000 -e REDIS_ADDRESS=your-redis:6379 ghcr.io/namasteindia
 | `METRICS_PORT` | `5004` (`off` in the image) | Prometheus `/metrics`; `off` disables it |
 | `REDIS_ADDRESS` | — | `host:port` of your Redis; empty means an in-memory cache |
 | `REDIS_URL` | — | `redis://` or `rediss://` URL (e.g. Upstash); wins over `REDIS_ADDRESS` |
-| `CACHE_TTL` | `24h` | how long responses are cached |
+| `CACHE_TTL` | `6h` | how long responses are cached. Every miss is a live lookup at Google, so a much shorter time with many apps risks blocks on the server or the device account |
+| `API_KEY` | — | set it to turn on the rate limit: callers that send it as `X-API-Key` are not limited |
+| `RATE_LIMIT_PER_MINUTE` | `30` | requests a minute per address without the key (only when `API_KEY` is set) |
 | `DEFAULT_GL` | `US` | fallback country code |
 | `GIN_MODE` | — | `release` in production |
 
@@ -121,7 +123,7 @@ Or by hand: **Create Web Service → GitHub → `NamasteIndia/playstore-api`, br
 
 1. **Ports:** `8000`, HTTP, public path `/`.
 2. **Health check:** HTTP, port `8000`, path `/healthz`.
-3. **Environment:** nothing is required. Optional: `CACHE_TTL` (e.g. `6h`), `DEFAULT_GL`, and `REDIS_URL` as a Koyeb **secret** if you want a cache that survives restarts or is shared across instances. Never put the Redis password in the repo.
+3. **Environment:** nothing is required. Optional: `CACHE_TTL`, `DEFAULT_GL`, `API_KEY` as a secret (**give your own site the same key first**, or it gets limited too), and `REDIS_URL` as a Koyeb **secret** if you want a cache that survives restarts or is shared across instances. Never put the Redis password in the repo.
 4. **Optional, exact versions:** add `PLAY_DEVICE_EMAIL` and `PLAY_DEVICE_AAS_TOKEN` as Koyeb **secrets** (see below).
 5. Deploy. The API answers at `https://<app>-<org>.koyeb.app/json?id=com.whatsapp`.
 
@@ -144,8 +146,8 @@ A one-time `oauth2_4/...` sign-in token (the `oauth_token` cookie from Google's 
 ## Develop
 
 ```bash
-go run ./cmd/playstore-api     # needs REDIS_ADDRESS
-go test ./...                  # unit + security regression suites
+go run ./cmd/playstore-api
+go test ./internal/...         # unit + security regression suites (also run on every pull request)
 ```
 
 ## Notes
