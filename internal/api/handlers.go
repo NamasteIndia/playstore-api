@@ -14,6 +14,7 @@ import (
 	"playstore-api/internal/playdevice"
 	"playstore-api/internal/scraper"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -58,9 +59,9 @@ var (
 // plain hyphen join, and the namespace keeps our entries separate from any
 // other consumer of the shared Redis database.
 func cacheKey(packageID, gl string) string {
-	// v2: versions now come from the device API; v1 entries (page versions,
-	// some cached for a day after a failed device sign-in) are left to expire.
-	return fmt.Sprintf("playstore:v2:%d:%s:%d:%s", len(packageID), packageID, len(gl), gl)
+	// v3: a device version older than the page's no longer wins, and the
+	// device reports Android 16; v2 entries may hold such older versions.
+	return fmt.Sprintf("playstore:v3:%d:%s:%d:%s", len(packageID), packageID, len(gl), gl)
 }
 
 type Handler struct {
@@ -289,6 +290,18 @@ func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreD
 		// cached like any other.
 		return errors.Is(err, playdevice.ErrNotFound)
 	}
+	if hasDigit(data.Version) && models.CompareVersions(v.Name, data.Version) < 0 {
+		// The page already shows a newer release than this device is
+		// served: a staged rollout that has not reached this device yet, or
+		// a build for newer hardware. Reporting the device's older number
+		// would look like Play going back a version, so the page's stands.
+		log.Printf("device version for %q is %q, older than the page's %q; keeping the page's", data.PackageID, v.Name, data.Version)
+		return true
+	}
 	data.Version, data.VersionCode = v.Name, v.Code
 	return true
+}
+
+func hasDigit(s string) bool {
+	return strings.ContainsAny(s, "0123456789")
 }

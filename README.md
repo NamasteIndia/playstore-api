@@ -139,6 +139,8 @@ Use a spare Google account made for this, never your main one: Play can rate-lim
 
 The token lasts until you change the account's password or sign it out under Google Account → Security → Your devices.
 
+**Never older than the page.** A staged rollout can serve the device an older build than the one the store page already lists. When the page shows a number and the device's is older, the page's number is kept (with no `versionCode`), so a site watching for updates never sees Play "go back". The device reports **Android 16** by default; set `PLAY_DEVICE_ANDROID=14` to switch back.
+
 **Backup accounts in other countries.** Play's store country belongs to the account, so an account from India never sees apps banned there. Add backups as `PLAY_DEVICE_EMAIL_2` / `PLAY_DEVICE_AAS_TOKEN_2` (up to `_5`). They're asked only when the accounts before them find nothing or fail. To make a US account, create the Gmail account and open the Play Store with it while connected from the US (a VPN works), then get its token the same way.
 
 A one-time `oauth2_4/...` sign-in token (the `oauth_token` cookie from Google's embedded sign-in page) works too: the API trades it for the lasting token on first use. It can't be traded twice, though, so after a restart it fails. Prefer the `aas_et/...` token. Spaces, line breaks or quotes pasted around either value are ignored.
