@@ -34,7 +34,18 @@ func NewMemoryCache() *MemoryCache {
 	return &MemoryCache{entries: make(map[string]memoryEntry), max: memoryMaxEntries}
 }
 
-func (m *MemoryCache) Get(_ context.Context, key string) (string, error) {
+func (m *MemoryCache) Get(ctx context.Context, key string) (string, error) {
+	v, err := m.GetRaw(ctx, key)
+	if err != nil {
+		metrics.IncCacheMiss()
+		return "", err
+	}
+	metrics.IncCacheHit()
+	return v, nil
+}
+
+// GetRaw reads a key without touching the cache hit/miss counters.
+func (m *MemoryCache) GetRaw(_ context.Context, key string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.entries[key]
@@ -42,11 +53,14 @@ func (m *MemoryCache) Get(_ context.Context, key string) (string, error) {
 		if ok {
 			delete(m.entries, key)
 		}
-		metrics.IncCacheMiss()
 		return "", ErrMiss
 	}
-	metrics.IncCacheHit()
 	return e.value, nil
+}
+
+// SetRaw is Set: writes touch no hit/miss counter.
+func (m *MemoryCache) SetRaw(ctx context.Context, key, value string, ttl time.Duration) error {
+	return m.Set(ctx, key, value, ttl)
 }
 
 func (m *MemoryCache) Set(_ context.Context, key, value string, ttl time.Duration) error {

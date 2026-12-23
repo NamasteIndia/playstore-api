@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"playstore-api/internal/scraper"
 	"regexp"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,9 +42,6 @@ const (
 	maxConcurrentScrapes = 8
 	// How long a caller waits for a scrape slot before being asked back.
 	upstreamWaitTimeout = 2 * time.Second
-	// Failed scrapes are remembered briefly so a persistently failing key
-	// does not re-buy a full upstream fetch on every request.
-	negativeCacheTTL = time.Minute
 	// Prefix for failure markers kept alongside cached successes.
 	negativeCachePrefix = "neg:"
 )
@@ -77,6 +76,16 @@ type Handler struct {
 	// Caps concurrently running scrapes (see maxConcurrentScrapes).
 	scrapeSem chan struct{}
 
+	// Per-IP admission + the global uncached-request budget (ratelimit.go).
+	lim *rateLimiter
+
+	// Public aggregate stats snapshot (GET/POST /stats).
+	stats *statsStore
+
+	// Rendered landing page — configured rate-limit values stamped in at
+	// startup (see renderLanding).
+	readme []byte
+
 	// Optional: Play's device API, asked for every app's version, so the
 	// answer is what a phone gets rather than the web page's text (which says
 	// "Varies with device" for many apps). Nil means the page's version.
@@ -96,14 +105,42 @@ type scrapeResult struct {
 }
 
 func NewHandler(s *scraper.PlaystoreScraper, c cache.Cache, cfg *config.Config) *Handler {
-	return &Handler{Scraper: s, Cache: c, Config: cfg, scrapeSem: make(chan struct{}, maxConcurrentScrapes)}
+	h := &Handler{
+		Scraper:   s,
+		Cache:     c,
+		Config:    cfg,
+		scrapeSem: make(chan struct{}, maxConcurrentScrapes),
+		lim:       newRateLimiter(cfg),
+		stats:     newStatsStore(cfg),
+	}
+	h.readme = renderLanding(cfg)
+	return h
 }
 
 //go:embed static/landing.html
-var readme string
+var landingHTML string
+
+// renderLanding stamps the instance's configured rate-limit values into the
+// landing page once, at startup: the page is served by the same binary that
+// enforces the limits, so it states the real values rather than the code
+// defaults. A template failure degrades to the raw page rather than taking
+// the endpoint down.
+func renderLanding(cfg *config.Config) []byte {
+	tpl, err := template.New("landing").Parse(landingHTML)
+	if err != nil {
+		log.Printf("landing template parse failed, serving raw page: %v", err)
+		return []byte(landingHTML)
+	}
+	var buf bytes.Buffer
+	if err := tpl.Execute(&buf, cfg); err != nil {
+		log.Printf("landing template execute failed, serving raw page: %v", err)
+		return []byte(landingHTML)
+	}
+	return buf.Bytes()
+}
 
 func (h *Handler) GetREADME(c *gin.Context) {
-	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(readme))
+	c.Data(http.StatusOK, "text/html; charset=utf-8", h.readme)
 }
 
 //go:embed static/favicon.ico
@@ -168,9 +205,9 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 		return nil, http.StatusBadRequest, fmt.Errorf("'id' must be a non-empty package identifier ([A-Za-z0-9._-], max 200)")
 	}
 
-	gl := c.Query("gl")
+	gl := strings.ToUpper(c.Query("gl"))
 	if !geoLocationPattern.MatchString(gl) {
-		gl = h.Config.DefaultGeoLocation
+		gl = strings.ToUpper(h.Config.DefaultGeoLocation)
 	}
 
 	// Length-prefixed and namespaced so the (packageID, gl) -> key mapping is
@@ -178,7 +215,11 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 	// (id="com.foo-bar", gl="US") collide on one key and can serve one
 	// selector's cached entry to the other.
 	cacheID := cacheKey(packageID, gl)
-	if _, err := h.Cache.Get(c.Request.Context(), negativeCachePrefix+cacheID); err == nil {
+	// This probe is internal bookkeeping, not a package-data lookup: use the
+	// raw read so its miss (or a negative-cache hit) never distorts the
+	// user-facing cache-hit-rate counters. A counted Get here added a phantom
+	// miss to every request, halving the reported hit rate.
+	if _, err := h.Cache.GetRaw(c.Request.Context(), negativeCachePrefix+cacheID); err == nil {
 		return nil, http.StatusBadGateway, fmt.Errorf("recent upstream failure for this package; retry shortly")
 	}
 	cachedData, err := h.Cache.Get(c.Request.Context(), cacheID)
@@ -196,6 +237,11 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 	// against a cold cache, would otherwise fetch and parse the same page
 	// once per caller.
 	res, err, _ := h.scrapes.Do(cacheID, func() (interface{}, error) {
+		// Spend the global uncached-request budget inside the flight: the
+		// concurrent callers above share one scrape — and one unit of budget.
+		if !h.lim.acquireGlobal() {
+			return scrapeResult{code: http.StatusTooManyRequests}, errGlobalBudget
+		}
 		// Bound concurrent scrapes: the work below is detached from the caller,
 		// so a saturated service sheds new fetch work instead of accumulating it.
 		// The slot is taken here, once per scrape: callers waiting for the same
@@ -225,12 +271,14 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 	return result.data, http.StatusOK, nil
 }
 
-// markFailed records a brief negative-cache entry so a persistently failing
-// key is not re-scraped on every request until the TTL expires.
+// markFailed records a negative-cache entry so a persistently failing key
+// is not re-scraped on every request until the TTL expires. The TTL is
+// operator-tunable (NegativeCacheTTL, default 15m): a scanner retrying dead
+// packages must not re-buy a full upstream fetch every minute.
 func (h *Handler) markFailed(cacheID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 	defer cancel()
-	_ = h.Cache.Set(ctx, negativeCachePrefix+cacheID, "1", negativeCacheTTL)
+	_ = h.Cache.Set(ctx, negativeCachePrefix+cacheID, "1", h.Config.NegativeCacheTTL)
 }
 
 func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*models.PlaystoreData, int, error) {

@@ -12,30 +12,40 @@ import (
 
 const (
 	// Long enough to keep the number of Google lookups low, short enough that a new version shows up the same day.
-	defaultCacheTTL = 6 * time.Hour
-	// Requests a minute per address for callers without the API key.
-	defaultRateLimit = 30
+	defaultCacheTTL             = 6 * time.Hour
+	defaultNegativeCacheTTL     = 15 * time.Minute
+	defaultRateLimitGlobalRPS   = 12
+	defaultRateLimitGlobalBurst = 20
+	defaultRateLimitIPRPS       = 1
+	defaultRateLimitIPBurst     = 5
 )
 
 type Config struct {
-	RedisAddress       string
-	ServerPort         string
-	MetricsPort        string
-	GinMode            string
-	DefaultGeoLocation string
-	CacheTTL           time.Duration
+	RedisAddress         string
+	ServerPort           string
+	MetricsPort          string
+	GinMode              string
+	DefaultGeoLocation   string
+	CacheTTL             time.Duration
+	NegativeCacheTTL     time.Duration
+	RateLimitEnabled     bool
+	RateLimitGlobalRPS   int
+	RateLimitGlobalBurst int
+	RateLimitIPRPS       int
+	RateLimitIPBurst     int
+	StatsTokenHash       string
 
-	// APIKey, when set, turns on the rate limit: callers that send it (header
-	// X-API-Key) are not limited, everyone else gets RateLimit requests a minute.
-	APIKey    string
-	RateLimit int
+	// APIKey: callers that send it (header X-API-Key) skip the per-IP limit.
+	// The rate limit is on by default only when a key is set, so an open
+	// instance stays open (RATE_LIMIT_ENABLED overrides either way).
+	APIKey string
 	// BehindCloudflare: CF-Connecting-IP can be trusted (always true on Koyeb).
 	BehindCloudflare bool
 
-	// Spare Google accounts for Play's device API, which then supplies every
-	// app's version. The first is PLAY_DEVICE_EMAIL / PLAY_DEVICE_AAS_TOKEN;
-	// backups, asked only when the ones before find nothing, are the same
-	// names with _2 up to _5. None set: versions come from the web page.
+	// Spare Google accounts for Play's device API, asked when no store page
+	// gives a version number. The first is PLAY_DEVICE_EMAIL /
+	// PLAY_DEVICE_AAS_TOKEN; backups, asked only when the ones before find
+	// nothing, are the same names with _2 up to _5.
 	PlayDeviceAccounts []PlayDeviceAccount
 	// Android version the device reports: 16 (default) or 14.
 	PlayDeviceAndroid int
@@ -80,6 +90,60 @@ func playDeviceAccounts() []PlayDeviceAccount {
 	return out
 }
 
+// redisAddress returns REDIS_URL (a redis:// or rediss:// URL, e.g. Upstash)
+// or REDIS_ADDRESS (host:port). Empty means no Redis: an in-memory cache is used.
+func redisAddress() string {
+	if u := os.Getenv("REDIS_URL"); u != "" {
+		return u
+	}
+	return os.Getenv("REDIS_ADDRESS")
+}
+
+// envDuration reads a Go duration string from the environment, falling back
+// to def on absence or a parse error.
+func envDuration(name string, def time.Duration) time.Duration {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		log.Printf("invalid %s %q, falling back to %s: %v", name, raw, def, err)
+		return def
+	}
+	return parsed
+}
+
+// envInt reads a positive integer from the environment, falling back to def
+// on absence, a parse error, or a non-positive value.
+func envInt(name string, def int) int {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		log.Printf("invalid %s %q, falling back to %d", name, raw, def)
+		return def
+	}
+	return parsed
+}
+
+// envBool reads a boolean from the environment, falling back to def on
+// absence or a parse error.
+func envBool(name string, def bool) bool {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return def
+	}
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		log.Printf("invalid %s %q, falling back to %t", name, raw, def)
+		return def
+	}
+	return parsed
+}
+
 func LoadEnv() *Config {
 	_ = godotenv.Load()
 
@@ -103,45 +167,25 @@ func LoadEnv() *Config {
 		defaultGL = "US"
 	}
 
-	cacheTTL := defaultCacheTTL
-	if raw := os.Getenv("CACHE_TTL"); raw != "" {
-		parsed, err := time.ParseDuration(raw)
-		if err != nil {
-			log.Printf("invalid CACHE_TTL %q, falling back to %s: %v", raw, defaultCacheTTL, err)
-		} else {
-			cacheTTL = parsed
-		}
-	}
-
-	rateLimit := defaultRateLimit
-	if raw := os.Getenv("RATE_LIMIT_PER_MINUTE"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			rateLimit = n
-		} else {
-			log.Printf("invalid RATE_LIMIT_PER_MINUTE %q, falling back to %d", raw, defaultRateLimit)
-		}
-	}
+	apiKey := strings.TrimSpace(os.Getenv("API_KEY"))
 
 	return &Config{
-		APIKey:             strings.TrimSpace(os.Getenv("API_KEY")),
-		RateLimit:          rateLimit,
-		BehindCloudflare:   os.Getenv("KOYEB_APP_NAME") != "",
-		GinMode:            os.Getenv("GIN_MODE"),
-		RedisAddress:       redisAddress(),
-		ServerPort:         serverPort,
-		MetricsPort:        metricsPort,
-		DefaultGeoLocation: defaultGL,
-		CacheTTL:           cacheTTL,
-		PlayDeviceAccounts: playDeviceAccounts(),
-		PlayDeviceAndroid:  playDeviceAndroid(),
+		APIKey:               apiKey,
+		BehindCloudflare:     os.Getenv("KOYEB_APP_NAME") != "",
+		PlayDeviceAccounts:   playDeviceAccounts(),
+		PlayDeviceAndroid:    playDeviceAndroid(),
+		GinMode:              os.Getenv("GIN_MODE"),
+		RedisAddress:         redisAddress(),
+		ServerPort:           serverPort,
+		MetricsPort:          metricsPort,
+		DefaultGeoLocation:   defaultGL,
+		CacheTTL:             envDuration("CACHE_TTL", defaultCacheTTL),
+		NegativeCacheTTL:     envDuration("NEGATIVE_CACHE_TTL", defaultNegativeCacheTTL),
+		RateLimitEnabled:     envBool("RATE_LIMIT_ENABLED", apiKey != ""),
+		RateLimitGlobalRPS:   envInt("RATE_LIMIT_GLOBAL_RPS", defaultRateLimitGlobalRPS),
+		RateLimitGlobalBurst: envInt("RATE_LIMIT_GLOBAL_BURST", defaultRateLimitGlobalBurst),
+		RateLimitIPRPS:       envInt("RATE_LIMIT_IP_RPS", defaultRateLimitIPRPS),
+		RateLimitIPBurst:     envInt("RATE_LIMIT_IP_BURST", defaultRateLimitIPBurst),
+		StatsTokenHash:       os.Getenv("STATS_TOKEN_HASH"),
 	}
-}
-
-// redisAddress returns REDIS_URL (a redis:// or rediss:// URL, e.g. Upstash)
-// or REDIS_ADDRESS (host:port). Empty means no Redis: an in-memory cache is used.
-func redisAddress() string {
-	if u := os.Getenv("REDIS_URL"); u != "" {
-		return u
-	}
-	return os.Getenv("REDIS_ADDRESS")
 }
