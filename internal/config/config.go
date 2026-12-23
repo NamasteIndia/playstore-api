@@ -4,12 +4,18 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
 )
 
-const defaultCacheTTL = 24 * time.Hour
+const (
+	// Long enough to keep the number of Google lookups low, short enough that a new version shows up the same day.
+	defaultCacheTTL = 6 * time.Hour
+	// Requests a minute per address for callers without the API key.
+	defaultRateLimit = 30
+)
 
 type Config struct {
 	RedisAddress       string
@@ -18,6 +24,13 @@ type Config struct {
 	GinMode            string
 	DefaultGeoLocation string
 	CacheTTL           time.Duration
+
+	// APIKey, when set, turns on the rate limit: callers that send it (header
+	// X-API-Key) are not limited, everyone else gets RateLimit requests a minute.
+	APIKey    string
+	RateLimit int
+	// BehindCloudflare: CF-Connecting-IP can be trusted (always true on Koyeb).
+	BehindCloudflare bool
 
 	// Spare Google accounts for Play's device API, which then supplies every
 	// app's version. The first is PLAY_DEVICE_EMAIL / PLAY_DEVICE_AAS_TOKEN;
@@ -100,7 +113,19 @@ func LoadEnv() *Config {
 		}
 	}
 
+	rateLimit := defaultRateLimit
+	if raw := os.Getenv("RATE_LIMIT_PER_MINUTE"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			rateLimit = n
+		} else {
+			log.Printf("invalid RATE_LIMIT_PER_MINUTE %q, falling back to %d", raw, defaultRateLimit)
+		}
+	}
+
 	return &Config{
+		APIKey:             strings.TrimSpace(os.Getenv("API_KEY")),
+		RateLimit:          rateLimit,
+		BehindCloudflare:   os.Getenv("KOYEB_APP_NAME") != "",
 		GinMode:            os.Getenv("GIN_MODE"),
 		RedisAddress:       redisAddress(),
 		ServerPort:         serverPort,
