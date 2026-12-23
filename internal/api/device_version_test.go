@@ -148,3 +148,25 @@ func TestDeviceFailureIsCachedBriefly(t *testing.T) {
 		}
 	}
 }
+
+// A staged rollout serves the device an older build than the page lists; the
+// page's newer number must stand, or the site sees Play "going back".
+func TestOlderDeviceVersionKeepsPageNumber(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("2.4.7")))
+	})
+	h.Device = &fakeDevice{v: playdevice.Version{Name: "2.4.5", Code: 245}}
+	if d := getJSON(t, h); d.Version != "2.4.7" || d.VersionCode != 0 {
+		t.Errorf("got version %q code %d, want the page's 2.4.7 and no code", d.Version, d.VersionCode)
+	}
+}
+
+func TestSameDeviceVersionAddsCode(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("2.4.7")))
+	})
+	h.Device = &fakeDevice{v: playdevice.Version{Name: "2.4.7", Code: 247}}
+	if d := getJSON(t, h); d.Version != "2.4.7" || d.VersionCode != 247 {
+		t.Errorf("got version %q code %d", d.Version, d.VersionCode)
+	}
+}

@@ -209,3 +209,51 @@ func parseScreenshots(data []interface{}) []string {
 
 	return screenshots
 }
+
+// CompareVersions orders two version names by their runs of digits, so
+// "2.4.10" > "2.4.9" and "v2026.12.18" > "2026.12.15". A name that runs out
+// of numbers first is the older one when the rest are equal ("1.2" < "1.2.1").
+// It returns -1, 0 or 1.
+func CompareVersions(a, b string) int {
+	na, nb := versionNumbers(a), versionNumbers(b)
+	for i := 0; i < len(na) || i < len(nb); i++ {
+		var x, y string
+		if i < len(na) {
+			x = na[i]
+		}
+		if i < len(nb) {
+			y = nb[i]
+		}
+		if c := compareDigits(x, y); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+func versionNumbers(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r < '0' || r > '9' })
+}
+
+// compareDigits compares two digit strings numerically, of any length; an
+// absent part ("") counts below any present one, even "0".
+func compareDigits(x, y string) int {
+	if x == "" || y == "" {
+		switch {
+		case x == y:
+			return 0
+		case x == "":
+			return -1
+		default:
+			return 1
+		}
+	}
+	x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+	if len(x) != len(y) {
+		if len(x) < len(y) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(x, y)
+}

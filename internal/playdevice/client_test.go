@@ -89,7 +89,7 @@ func (f *fakePlay) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestVersionSignsInOnceAndReadsDetails(t *testing.T) {
 	fp := &fakePlay{}
-	c := New("spare@example.com", "aas_et/secret", "US").WithTransport(fp)
+	c := New("spare@example.com", "aas_et/secret", "US", 0).WithTransport(fp)
 	for i := 0; i < 2; i++ {
 		v, err := c.Version(context.Background(), "com.whatsapp")
 		if err != nil {
@@ -111,7 +111,7 @@ func TestVersionSignsInOnceAndReadsDetails(t *testing.T) {
 
 func TestVersionRenewsExpiredToken(t *testing.T) {
 	fp := &fakePlay{expireFirst: true}
-	c := New("a@example.com", "aas", "US").WithTransport(fp)
+	c := New("a@example.com", "aas", "US", 0).WithTransport(fp)
 	v, err := c.Version(context.Background(), "com.whatsapp")
 	if err != nil || v.Name != "2.24.25.78" {
 		t.Fatalf("got %+v, %v", v, err)
@@ -122,7 +122,7 @@ func TestVersionRenewsExpiredToken(t *testing.T) {
 }
 
 func TestVersionNotFound(t *testing.T) {
-	c := New("a@example.com", "aas", "US").WithTransport(&fakePlay{})
+	c := New("a@example.com", "aas", "US", 0).WithTransport(&fakePlay{})
 	if _, err := c.Version(context.Background(), "com.missing"); err != ErrNotFound {
 		t.Fatalf("got %v", err)
 	}
@@ -130,7 +130,7 @@ func TestVersionNotFound(t *testing.T) {
 
 func TestFailedSignInBacksOff(t *testing.T) {
 	fp := &fakePlay{badAuth: true}
-	c := New("a@example.com", "aas_et/SECRET123", "US").WithTransport(fp)
+	c := New("a@example.com", "aas_et/SECRET123", "US", 0).WithTransport(fp)
 	_, err := c.Version(context.Background(), "com.whatsapp")
 	if err == nil || !strings.Contains(err.Error(), "BadAuthentication") {
 		t.Fatalf("got %v", err)
@@ -149,7 +149,7 @@ func TestFailedSignInBacksOff(t *testing.T) {
 
 func TestSignInTokenIsTradedForAAS(t *testing.T) {
 	fp := &fakePlay{}
-	c := New("a@example.com", "oauth2_4/once", "US").WithTransport(fp)
+	c := New("a@example.com", "oauth2_4/once", "US", 0).WithTransport(fp)
 	if _, err := c.Version(context.Background(), "com.whatsapp"); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestSignInTokenIsTradedForAAS(t *testing.T) {
 
 func TestPastedValuesAreCleaned(t *testing.T) {
 	fp := &fakePlay{}
-	c := New(" a@example.com\n", "\"aas_et/secret\" \n", "US").WithTransport(fp)
+	c := New(" a@example.com\n", "\"aas_et/secret\" \n", "US", 0).WithTransport(fp)
 	if _, err := c.Version(context.Background(), "com.whatsapp"); err != nil {
 		t.Fatal(err)
 	}

@@ -73,25 +73,22 @@ type session struct {
 }
 
 // New returns a client for the given account. country is an ISO code such as
-// "US"; it sets the account's store country for the sign-in.
-func New(email, aasToken, country string) *Client {
+// "US"; it sets the account's store country for the sign-in. android is the
+// Android version the device reports: 14 or 16 (0 means 16).
+func New(email, aasToken, country string, android int) *Client {
 	email, aasToken = cleanSecret(email), cleanSecret(aasToken)
 	country = strings.ToLower(country)
 	if country == "" {
 		country = "us"
 	}
-	// A Pixel 8 on Android 14, arm64: what most current phones receive.
-	// The library's profile carries an Italian SIM and time zone; give the
-	// device the store's country instead, so Play does not see a mismatch.
-	dev := *gplayapi.Pixel8
-	dev.SimOperator, dev.CellOperator, dev.TimeZone = "310260", "310260", "America/New_York"
+	dev := pixel8(android)
 	return &Client{
 		httpc:    &http.Client{Timeout: 20 * time.Second},
 		email:    email,
 		aasToken: aasToken,
 		country:  country,
 		locale:   "en_US",
-		device:   &dev,
+		device:   dev,
 		lock:     make(chan struct{}, 1),
 	}
 }
@@ -362,7 +359,7 @@ func (c *Client) fdfe(ctx context.Context, method, u string, body []byte) (*gppr
 		h.Set("Content-Type", "application/x-protobuf")
 	}
 	h.Set("Authorization", "Bearer "+s.authToken)
-	h.Set("User-Agent", c.device.GetUserAgent())
+	h.Set("User-Agent", userAgent(c.device))
 	h.Set("X-DFE-Device-Id", s.gsfID)
 	h.Set("Accept-Language", strings.ReplaceAll(c.locale, "_", "-"))
 	h.Set("X-DFE-Encoded-Targets", "CAEaSuMFBdCPgQYJxAIED+cBfS+6AVYBIQojDSI3hAEODGxYvQGMAhRMWQEVWxniBQSSAjycAuESkgrgBeAfgCv4KI8VgxHqGNxrRbkI")
