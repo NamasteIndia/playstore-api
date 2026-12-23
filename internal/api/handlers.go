@@ -34,6 +34,9 @@ const (
 	deviceVersionTimeout = 10 * time.Second
 	// How long the highest version seen for an app is remembered.
 	highestTTL = 30 * 24 * time.Hour
+	// How long an app neither the page nor the device API has is remembered
+	// as missing.
+	goneTTL = 6 * time.Hour
 	// How long a result whose device lookup failed stays cached.
 	deviceRetryTTL = 10 * time.Minute
 	// How many scrapes may run at once. The scrape is detached from the
@@ -276,9 +279,13 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 // operator-tunable (NegativeCacheTTL, default 15m): a scanner retrying dead
 // packages must not re-buy a full upstream fetch every minute.
 func (h *Handler) markFailed(cacheID string) {
+	h.markFailedFor(cacheID, h.Config.NegativeCacheTTL)
+}
+
+func (h *Handler) markFailedFor(cacheID string, ttl time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 	defer cancel()
-	_ = h.Cache.Set(ctx, negativeCachePrefix+cacheID, "1", h.Config.NegativeCacheTTL)
+	_ = h.Cache.Set(ctx, negativeCachePrefix+cacheID, "1", ttl)
 }
 
 func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*models.PlaystoreData, int, error) {
@@ -294,10 +301,18 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 		code, err = http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
 	}
 	if err != nil {
-		if found := h.deviceOnly(ctx, packageID); found != nil {
+		found, gone := h.deviceOnly(ctx, packageID)
+		switch {
+		case found != nil:
 			log.Printf("store page for %q unreadable (%s); using the device API's listing", packageID, err)
 			data = found
-		} else {
+		case gone && code == http.StatusNotFound && h.Config.NegativeCacheTTL < goneTTL:
+			// Neither the page nor any device account has it: not on Play.
+			// Asking again every few minutes would spend a page fetch and a
+			// device lookup each time for nothing.
+			h.markFailedFor(cacheID, goneTTL)
+			return nil, code, err
+		default:
 			h.markFailed(cacheID)
 			return nil, code, err
 		}
@@ -357,19 +372,21 @@ func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreD
 // deviceOnly looks an app up through the device API alone, for when its
 // store page can't be read (not offered in the server's region, removed from
 // the web listing). It returns nil when there is no device API or it has no
-// such app. Only the basics come back: name, developer and version.
-func (h *Handler) deviceOnly(ctx context.Context, packageID string) *models.PlaystoreData {
+// such app. Only the basics come back: name, developer and version. gone
+// reports that the device API answered and has no such app (as opposed to
+// not being configured or failing).
+func (h *Handler) deviceOnly(ctx context.Context, packageID string) (data *models.PlaystoreData, gone bool) {
 	if h.Device == nil {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
 	defer cancel()
 	v, err := h.Device.Version(ctx, packageID)
 	if err != nil {
 		log.Printf("device lookup for %q: %s", packageID, err)
-		return nil
+		return nil, errors.Is(err, playdevice.ErrNotFound)
 	}
-	return &models.PlaystoreData{PackageID: packageID, Name: v.Title, Developer: v.Developer, Version: v.Name, VersionCode: v.Code}
+	return &models.PlaystoreData{PackageID: packageID, Name: v.Title, Developer: v.Developer, Version: v.Name, VersionCode: v.Code}, false
 }
 
 func hasDigit(s string) bool {

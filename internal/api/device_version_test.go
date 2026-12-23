@@ -240,7 +240,12 @@ func TestUnreadablePageAndNoDeviceAppIsAnError(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Errorf("got %d, want 404", w.Code)
 	}
+	if ttl, ok := fcOf(h).ttlFor(negativeCachePrefix + cacheKey("com.example", "US")); !ok || ttl != goneTTL {
+		t.Errorf("missing everywhere: negative-cached for %s, want %s", ttl, goneTTL)
+	}
 }
+
+func fcOf(h *Handler) *fakeCache { return h.Cache.(*fakeCache) }
 
 // With no DEFAULT_GL, the store page is asked with no country at all.
 func TestDefaultIsTheGlobalListing(t *testing.T) {
