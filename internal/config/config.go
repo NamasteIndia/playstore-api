@@ -24,6 +24,8 @@ type Config struct {
 	// backups, asked only when the ones before find nothing, are the same
 	// names with _2 up to _5. None set: versions come from the web page.
 	PlayDeviceAccounts []PlayDeviceAccount
+	// Android version the device reports: 16 (default) or 14.
+	PlayDeviceAndroid int
 }
 
 // PlayDeviceAccount is one spare Google account: its email and AAS token.
@@ -32,6 +34,18 @@ type PlayDeviceAccount struct {
 }
 
 const maxPlayDeviceAccounts = 5
+
+func playDeviceAndroid() int {
+	switch v := os.Getenv("PLAY_DEVICE_ANDROID"); v {
+	case "", "16":
+		return 16
+	case "14":
+		return 14
+	default:
+		log.Printf("PLAY_DEVICE_ANDROID=%q is not 14 or 16; using 16", v)
+		return 16
+	}
+}
 
 func playDeviceAccounts() []PlayDeviceAccount {
 	var out []PlayDeviceAccount
@@ -94,6 +108,7 @@ func LoadEnv() *Config {
 		DefaultGeoLocation: defaultGL,
 		CacheTTL:           cacheTTL,
 		PlayDeviceAccounts: playDeviceAccounts(),
+		PlayDeviceAndroid:  playDeviceAndroid(),
 	}
 }
 

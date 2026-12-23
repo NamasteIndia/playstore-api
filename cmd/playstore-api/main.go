@@ -34,10 +34,10 @@ func main() {
 	if n := len(cfg.PlayDeviceAccounts); n > 0 {
 		var chain playdevice.Chain
 		for _, a := range cfg.PlayDeviceAccounts {
-			chain = append(chain, playdevice.New(a.Email, a.AASToken, cfg.DefaultGeoLocation))
+			chain = append(chain, playdevice.New(a.Email, a.AASToken, cfg.DefaultGeoLocation, cfg.PlayDeviceAndroid))
 		}
 		h.Device = chain
-		log.Printf("play device versions: on, every version is asked as a Pixel 8 would (%d account(s), tried in order)", n)
+		log.Printf("play device versions: on, every version is asked as a Pixel 8 on Android %d would (%d account(s), tried in order)", cfg.PlayDeviceAndroid, n)
 	} else {
 		log.Printf("play device versions: off, versions come from the web page (set PLAY_DEVICE_EMAIL and PLAY_DEVICE_AAS_TOKEN to turn it on)")
 	}

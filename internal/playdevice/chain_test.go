@@ -38,8 +38,8 @@ func TestChainTriesTheNextAccountOnlyWhenNeeded(t *testing.T) {
 	india := &regionPlay{has: map[string]bool{"com.whatsapp": true}}
 	us := &regionPlay{has: map[string]bool{"com.whatsapp": true, "com.magicv.airbrush": true}}
 	ch := Chain{
-		New("in@example.com", "aas_et/in", "US").WithTransport(india),
-		New("us@example.com", "aas_et/us", "US").WithTransport(us),
+		New("in@example.com", "aas_et/in", "US", 0).WithTransport(india),
+		New("us@example.com", "aas_et/us", "US", 0).WithTransport(us),
 	}
 	if _, err := ch.Version(context.Background(), "com.whatsapp"); err != nil {
 		t.Fatal(err)
@@ -58,8 +58,8 @@ func TestChainTriesTheNextAccountOnlyWhenNeeded(t *testing.T) {
 
 func TestChainReportsABrokenBackupAccount(t *testing.T) {
 	ch := Chain{
-		New("in@example.com", "aas_et/in", "US").WithTransport(&regionPlay{has: map[string]bool{}}),
-		New("us@example.com", "aas_et/us", "US").WithTransport(&regionPlay{badAuth: true}),
+		New("in@example.com", "aas_et/in", "US", 0).WithTransport(&regionPlay{has: map[string]bool{}}),
+		New("us@example.com", "aas_et/us", "US", 0).WithTransport(&regionPlay{badAuth: true}),
 	}
 	_, err := ch.Version(context.Background(), "com.magicv.airbrush")
 	if err == nil || errors.Is(err, ErrNotFound) {
