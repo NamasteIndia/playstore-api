@@ -73,20 +73,6 @@ func TestVariesWithDeviceUsesDeviceVersion(t *testing.T) {
 	}
 }
 
-// The device answer wins even when the page shows a number: it is what a
-// phone installs, and the page can lag behind or show another build's version.
-func TestNumberedVersionStillUsesDevice(t *testing.T) {
-	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(pageWithVersion("15.299.7")))
-	})
-	dev := &fakeDevice{v: playdevice.Version{Name: "15.300.2", Code: 1530002}}
-	h.Device = dev
-	d := getJSON(t, h)
-	if d.Version != "15.300.2" || d.VersionCode != 1530002 || dev.calls != 1 {
-		t.Errorf("got version %q code %d, device calls %d", d.Version, d.VersionCode, dev.calls)
-	}
-}
-
 func TestDeviceFailureKeepsPageNumber(t *testing.T) {
 	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(pageWithVersion("15.299.7")))
@@ -162,46 +148,6 @@ func TestOlderDeviceVersionKeepsPageNumber(t *testing.T) {
 	}
 }
 
-func TestSameDeviceVersionAddsCode(t *testing.T) {
-	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(pageWithVersion("2.4.7")))
-	})
-	h.Device = &fakeDevice{v: playdevice.Version{Name: "2.4.7", Code: 247}}
-	if d := getJSON(t, h); d.Version != "2.4.7" || d.VersionCode != 247 {
-		t.Errorf("got version %q code %d", d.Version, d.VersionCode)
-	}
-}
-
-// A later lookup that sees an older release (rollout bucket, a device
-// timeout leaving the page's older text) must not step the answer back.
-func TestAnswerNeverStepsBack(t *testing.T) {
-	page := "5.6.1"
-	h, fc, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(pageWithVersion(page)))
-	})
-	dev := &fakeDevice{v: playdevice.Version{Name: "5.7.0", Code: 570}}
-	h.Device = dev
-	if d := getJSON(t, h); d.Version != "5.7.0" || d.VersionCode != 570 {
-		t.Fatalf("first: %q %d", d.Version, d.VersionCode)
-	}
-	// Next scrape: the device lookup fails, so only the page's 5.6.1 is known.
-	fc.mu.Lock()
-	delete(fc.store, cacheKey("com.example", "US"))
-	fc.mu.Unlock()
-	dev.err = errors.New("timeout")
-	if d := getJSON(t, h); d.Version != "5.7.0" || d.VersionCode != 570 {
-		t.Errorf("after a failed lookup: %q %d, want 5.7.0 570", d.Version, d.VersionCode)
-	}
-	// A real newer release still comes through.
-	fc.mu.Lock()
-	delete(fc.store, cacheKey("com.example", "US"))
-	fc.mu.Unlock()
-	dev.err, dev.v = nil, playdevice.Version{Name: "5.8.0", Code: 580}
-	if d := getJSON(t, h); d.Version != "5.8.0" {
-		t.Errorf("newer release: %q", d.Version)
-	}
-}
-
 // The highest version is shared across countries.
 func TestHighestIsSharedAcrossCountries(t *testing.T) {
 	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
@@ -218,5 +164,99 @@ func TestHighestIsSharedAcrossCountries(t *testing.T) {
 	h.GetAllData(c)
 	if !strings.Contains(w.Body.String(), `"version":"5.1.1"`) {
 		t.Errorf("GB: %s", w.Body.String())
+	}
+}
+
+// A store page that shows a number is the answer: the device key isn't used.
+func TestNumberedPageSkipsDevice(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion("15.299.7")))
+	})
+	dev := &fakeDevice{v: playdevice.Version{Name: "15.300.2", Code: 1530002}}
+	h.Device = dev
+	d := getJSON(t, h)
+	if d.Version != "15.299.7" || d.VersionCode != 0 || dev.calls != 0 {
+		t.Errorf("got version %q code %d, device calls %d", d.Version, d.VersionCode, dev.calls)
+	}
+}
+
+// A later lookup that sees an older release (a device timeout leaving only
+// "Varies with device", a lagging page) must not step the answer back.
+func TestAnswerNeverStepsBack(t *testing.T) {
+	page := "Varies with device"
+	h, fc, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(pageWithVersion(page)))
+	})
+	dev := &fakeDevice{v: playdevice.Version{Name: "5.7.0", Code: 570}}
+	h.Device = dev
+	if d := getJSON(t, h); d.Version != "5.7.0" || d.VersionCode != 570 {
+		t.Fatalf("first: %q %d", d.Version, d.VersionCode)
+	}
+	clear := func() {
+		fc.mu.Lock()
+		for k := range fc.store {
+			if strings.HasPrefix(k, "playstore:v3:") && !strings.Contains(k, ":highest:") {
+				delete(fc.store, k)
+			}
+		}
+		fc.mu.Unlock()
+	}
+	clear()
+	dev.err = errors.New("timeout")
+	if d := getJSON(t, h); d.Version != "5.7.0" || d.VersionCode != 570 {
+		t.Errorf("after a failed lookup: %q %d, want 5.7.0 570", d.Version, d.VersionCode)
+	}
+	clear()
+	page = "5.6.1" // a lagging page
+	if d := getJSON(t, h); d.Version != "5.7.0" {
+		t.Errorf("lagging page: %q, want 5.7.0", d.Version)
+	}
+	clear()
+	page = "5.8.0"
+	if d := getJSON(t, h); d.Version != "5.8.0" {
+		t.Errorf("newer release: %q", d.Version)
+	}
+}
+
+// When the store page can't be read, the device API looks the app up.
+func TestUnreadablePageFallsBackToDeviceLookup(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	h.Device = &fakeDevice{v: playdevice.Version{Name: "3.1.0", Code: 310, Title: "Test App", Developer: "Dev"}}
+	d := getJSON(t, h)
+	if d.Version != "3.1.0" || d.VersionCode != 310 || d.Name != "Test App" || d.Developer != "Dev" {
+		t.Errorf("got %+v", d)
+	}
+}
+
+func TestUnreadablePageAndNoDeviceAppIsAnError(t *testing.T) {
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	h.Device = &fakeDevice{err: playdevice.ErrNotFound}
+	w, c := newGET("/json?id=com.example")
+	h.GetAllData(c)
+	if w.Code != http.StatusNotFound {
+		t.Errorf("got %d, want 404", w.Code)
+	}
+}
+
+// With no DEFAULT_GL, the store page is asked with no country at all.
+func TestDefaultIsTheGlobalListing(t *testing.T) {
+	var gotURL string
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.String()
+		w.Write([]byte(pageWithVersion("1.0")))
+	})
+	h.Config.DefaultGeoLocation = ""
+	getJSON(t, h)
+	if strings.Contains(gotURL, "gl=") {
+		t.Errorf("global lookup sent a country: %s", gotURL)
+	}
+	w, c := newGET("/json?id=com.example&gl=jp")
+	h.GetAllData(c)
+	if w.Code != http.StatusOK || !strings.Contains(gotURL, "gl=JP") {
+		t.Errorf("explicit gl not honoured: %d %s", w.Code, gotURL)
 	}
 }

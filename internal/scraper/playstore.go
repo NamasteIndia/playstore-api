@@ -67,7 +67,11 @@ func pinUpstream(req *http.Request, via []*http.Request) error {
 func (s *PlaystoreScraper) FetchHTML(ctx context.Context, packageID, gl string) (string, int, error) {
 	// Both values are attacker-supplied (query params): percent-encode them so
 	// they can never inject additional query parameters into the upstream URL.
-	playstoreURL := fmt.Sprintf("https://play.google.com/store/apps/details?id=%s&gl=%s", url.QueryEscape(packageID), url.QueryEscape(gl))
+	// No gl: the global listing, as Play serves it to the server's region.
+	playstoreURL := fmt.Sprintf("https://play.google.com/store/apps/details?id=%s", url.QueryEscape(packageID))
+	if gl != "" {
+		playstoreURL += "&gl=" + url.QueryEscape(gl)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, playstoreURL, nil)
 	if err != nil {
 		return "", http.StatusInternalServerError, fmt.Errorf("error building request for '%s': %w", playstoreURL, err)

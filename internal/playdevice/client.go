@@ -50,6 +50,8 @@ var errUnauthorized = errors.New("playdevice: unauthorized")
 type Version struct {
 	Name string // e.g. "2.24.25.78"
 	Code int64  // e.g. 242578000
+	// The listing's title and developer, for apps whose web page can't be read.
+	Title, Developer string
 }
 
 // Client is safe for concurrent use. Lookups run in parallel; signing in and
@@ -178,11 +180,16 @@ func (c *Client) details(ctx context.Context, s *session, packageID string) (Ver
 	if err != nil {
 		return Version{}, err
 	}
-	app := payload.GetDetailsResponse().GetItem().GetDetails().GetAppDetails()
+	item := payload.GetDetailsResponse().GetItem()
+	app := item.GetDetails().GetAppDetails()
 	if app == nil || app.GetVersionString() == "" {
 		return Version{}, ErrNotFound
 	}
-	return Version{Name: app.GetVersionString(), Code: int64(app.GetVersionCode())}, nil
+	dev := app.GetDeveloperName()
+	if dev == "" {
+		dev = item.GetCreator()
+	}
+	return Version{Name: app.GetVersionString(), Code: int64(app.GetVersionCode()), Title: item.GetTitle(), Developer: dev}, nil
 }
 
 // signIn registers the device with Play as a phone does on first boot:

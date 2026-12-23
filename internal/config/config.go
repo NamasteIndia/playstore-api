@@ -162,9 +162,10 @@ func LoadEnv() *Config {
 		metricsPort = "5004"
 	}
 
-	defaultGL := os.Getenv("DEFAULT_GL")
-	if defaultGL == "" {
-		defaultGL = "US"
+	// Empty (the default) or GLOBAL: ask the store page with no country.
+	defaultGL := strings.ToUpper(strings.TrimSpace(os.Getenv("DEFAULT_GL")))
+	if defaultGL == "GLOBAL" {
+		defaultGL = ""
 	}
 
 	apiKey := strings.TrimSpace(os.Getenv("API_KEY"))

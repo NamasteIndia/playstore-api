@@ -100,3 +100,17 @@ func TestPlayDeviceAccountsInOrder(t *testing.T) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
+
+func TestDefaultGLIsGlobal(t *testing.T) {
+	if gl := LoadEnv().DefaultGeoLocation; gl != "" {
+		t.Errorf("default: %q, want global (empty)", gl)
+	}
+	t.Setenv("DEFAULT_GL", "global")
+	if gl := LoadEnv().DefaultGeoLocation; gl != "" {
+		t.Errorf("GLOBAL: %q", gl)
+	}
+	t.Setenv("DEFAULT_GL", "in")
+	if gl := LoadEnv().DefaultGeoLocation; gl != "IN" {
+		t.Errorf("in: %q", gl)
+	}
+}

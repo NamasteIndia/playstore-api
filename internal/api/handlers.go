@@ -282,16 +282,25 @@ func (h *Handler) markFailed(cacheID string) {
 }
 
 func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*models.PlaystoreData, int, error) {
+	// 1. The store page, global unless the caller named a country.
+	// 2. If it has no version number ("Varies with device") or can't be read
+	//    at all, Play's device API with the AAS key(s), looking the app up
+	//    by its package name.
 	html, code, err := h.Scraper.FetchHTML(ctx, packageID, gl)
+	var data *models.PlaystoreData
 	if err != nil {
-		h.markFailed(cacheID)
-		return nil, code, fmt.Errorf("failed to fetch html: %w", err)
+		err = fmt.Errorf("failed to fetch html: %w", err)
+	} else if data, err = h.Scraper.Parse(packageID, html); err != nil {
+		code, err = http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
 	}
-
-	data, err := h.Scraper.Parse(packageID, html)
 	if err != nil {
-		h.markFailed(cacheID)
-		return nil, http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
+		if found := h.deviceOnly(ctx, packageID); found != nil {
+			log.Printf("store page for %q unreadable (%s); using the device API's listing", packageID, err)
+			data = found
+		} else {
+			h.markFailed(cacheID)
+			return nil, code, err
+		}
 	}
 	ttl := h.Config.CacheTTL
 	if !h.fillDeviceVersion(ctx, data) && ttl > deviceRetryTTL {
@@ -329,8 +338,8 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 // reports false. With no device API configured it reports true: the page's
 // version is then the answer, not a stand-in.
 func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreData) bool {
-	if h.Device == nil {
-		return true
+	if h.Device == nil || hasDigit(data.Version) || data.VersionCode != 0 {
+		return true // the page's number stands; the device key isn't spent
 	}
 	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
 	defer cancel()
@@ -341,16 +350,26 @@ func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreD
 		// cached like any other.
 		return errors.Is(err, playdevice.ErrNotFound)
 	}
-	if hasDigit(data.Version) && models.CompareVersions(v.Name, data.Version) < 0 {
-		// The page already shows a newer release than this device is
-		// served: a staged rollout that has not reached this device yet, or
-		// a build for newer hardware. Reporting the device's older number
-		// would look like Play going back a version, so the page's stands.
-		log.Printf("device version for %q is %q, older than the page's %q; keeping the page's", data.PackageID, v.Name, data.Version)
-		return true
-	}
 	data.Version, data.VersionCode = v.Name, v.Code
 	return true
+}
+
+// deviceOnly looks an app up through the device API alone, for when its
+// store page can't be read (not offered in the server's region, removed from
+// the web listing). It returns nil when there is no device API or it has no
+// such app. Only the basics come back: name, developer and version.
+func (h *Handler) deviceOnly(ctx context.Context, packageID string) *models.PlaystoreData {
+	if h.Device == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
+	defer cancel()
+	v, err := h.Device.Version(ctx, packageID)
+	if err != nil {
+		log.Printf("device lookup for %q: %s", packageID, err)
+		return nil
+	}
+	return &models.PlaystoreData{PackageID: packageID, Name: v.Title, Developer: v.Developer, Version: v.Name, VersionCode: v.Code}
 }
 
 func hasDigit(s string) bool {

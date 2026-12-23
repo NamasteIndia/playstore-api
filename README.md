@@ -87,7 +87,7 @@ JSON schema and requires `Authorization: Bearer <token>` matching `STATS_TOKEN_H
 
 Any response field works as `<field>` — `version`, `downloads`, `downloadsExact`, `rating`, `noOfUsersRated`, `lastUpdated`, `launchDate`, `developer`, `category`, and the rest of the 24.
 
-**Versions as a phone sees them.** Many big apps ship several builds, so their Play page shows "Varies with device" instead of a number. Set `PLAY_DEVICE_EMAIL` and `PLAY_DEVICE_AAS_TOKEN` (a spare Google account) and every lookup asks Play's device API as a Pixel 8 on Android 14 (arm64) would. `version` then holds the exact version that phone gets, for every app, and `versionCode` its build code. If the device lookup fails, `version` falls back to the page's text and `versionCode` is left out.
+**Lookup order.** 1) The store page, **global**: no country unless you pass `gl` (or set `DEFAULT_GL`). 2) Only if that page shows no version number ("Varies with device") or can't be read at all, Play's device API with `PLAY_DEVICE_EMAIL` / `PLAY_DEVICE_AAS_TOKEN` (a spare Google account), looked up by package name as a Pixel 8 on Android 16 would. `version` then holds the exact version that phone gets and `versionCode` its build code; for an app whose page couldn't be read, only `name`, `developer`, `version` and `versionCode` are filled in.
 
 ## Badges in your README
 
@@ -127,7 +127,7 @@ docker run -d -p 8000:8000 -e REDIS_ADDRESS=your-redis:6379 ghcr.io/namasteindia
 | `CACHE_TTL` | `6h` | how long responses are cached. Every miss is a live lookup at Google, so a much shorter time with many apps risks blocks on the server or the device account |
 | `NEGATIVE_CACHE_TTL` | `15m` | how long failed keys stay negative-cached |
 | `API_KEY` | — | callers that send it as `X-API-Key` skip the per-IP limit; setting it also turns the rate limit on |
-| `DEFAULT_GL` | `US` | fallback country code |
+| `DEFAULT_GL` | global | country used when a request has no `gl`; empty or `GLOBAL` asks the store page with no country |
 | `GIN_MODE` | — | `release` in production |
 | `RATE_LIMIT_ENABLED` | on when `API_KEY` is set | `true` / `false` overrides |
 | `RATE_LIMIT_GLOBAL_RPS` | `12` | uncached requests/sec across all clients |
@@ -170,7 +170,7 @@ Use a spare Google account made for this, never your main one: Play can rate-lim
 
 The token lasts until you change the account's password or sign it out under Google Account → Security → Your devices.
 
-**Never older than the page.** A staged rollout can serve the device an older build than the one the store page already lists. When the page shows a number and the device's is older, the page's number is kept (with no `versionCode`), so a site watching for updates never sees Play "go back". The device reports **Android 16** by default; set `PLAY_DEVICE_ANDROID=14` to switch back.
+**Device settings.** The device reports **Android 16** by default; set `PLAY_DEVICE_ANDROID=14` to switch back.
 
 **Never steps back.** The API remembers the highest version it has reported for each app, across all countries, for 30 days. A later lookup that sees an older release can't lower the answer: for example a staged rollout, a timed-out device lookup, or a lagging page. Run one instance, or set `REDIS_URL`, so every instance shares that memory.
 
