@@ -52,9 +52,8 @@ type Version struct {
 	Code int64  // e.g. 242578000
 }
 
-// Client is safe for concurrent use. Calls run one at a time: the session (the
-// device's Play identity and tokens) is shared state, and one
-// lookup per uncached app is light.
+// Client is safe for concurrent use. Lookups run in parallel; signing in and
+// renewing the token, which change the shared session, take turns.
 type Client struct {
 	httpc    *http.Client
 	email    string
@@ -100,44 +99,82 @@ func (c *Client) WithTransport(rt http.RoundTripper) *Client {
 }
 
 // Version returns the version Play would install on this client's device.
+// Lookups run in parallel; only signing in and renewing the token take turns.
 func (c *Client) Version(ctx context.Context, packageID string) (Version, error) {
-	select {
-	case c.lock <- struct{}{}:
-		defer func() { <-c.lock }()
-	case <-ctx.Done():
-		return Version{}, ctx.Err()
+	s, err := c.session(ctx)
+	if err != nil {
+		return Version{}, err
 	}
-
-	if c.sess == nil {
-		if !c.lastFailed.IsZero() && time.Since(c.lastFailed) < signInBackoff {
-			return Version{}, fmt.Errorf("playdevice: sign-in failed recently, retrying after %s", signInBackoff)
-		}
-		s, err := c.signIn(ctx)
-		if err != nil {
-			c.lastFailed = time.Now()
-			return Version{}, fmt.Errorf("playdevice: sign-in: %w", err)
-		}
-		c.sess, c.lastFailed = s, time.Time{}
-	}
-
-	v, err := c.details(ctx, packageID)
+	v, err := c.details(ctx, s, packageID)
 	if errors.Is(err, errUnauthorized) {
 		// The short-lived Play token expired (they last about an hour).
 		// The device identity stays valid; only the token is renewed.
-		tok, terr := c.playToken(ctx, c.sess.gsfID)
-		if terr != nil {
-			c.sess, c.lastFailed = nil, time.Now()
-			return Version{}, fmt.Errorf("playdevice: renewing token: %w", terr)
+		if s, err = c.renew(ctx, s); err != nil {
+			return Version{}, err
 		}
-		c.sess.authToken = tok
-		v, err = c.details(ctx, packageID)
+		v, err = c.details(ctx, s, packageID)
 	}
 	return v, err
 }
 
-func (c *Client) details(ctx context.Context, packageID string) (Version, error) {
+// acquire takes the sign-in lock, giving up when ctx ends.
+func (c *Client) acquire(ctx context.Context) (release func(), err error) {
+	select {
+	case c.lock <- struct{}{}:
+		return func() { <-c.lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// session returns the signed-in session, signing in first if needed.
+// A session is never changed once made; renewing replaces it.
+func (c *Client) session(ctx context.Context) (*session, error) {
+	release, err := c.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if c.sess != nil {
+		return c.sess, nil
+	}
+	if !c.lastFailed.IsZero() && time.Since(c.lastFailed) < signInBackoff {
+		return nil, fmt.Errorf("playdevice: sign-in failed recently, retrying after %s", signInBackoff)
+	}
+	s, err := c.signIn(ctx)
+	if err != nil {
+		c.lastFailed = time.Now()
+		return nil, fmt.Errorf("playdevice: sign-in: %w", err)
+	}
+	c.sess, c.lastFailed = s, time.Time{}
+	return s, nil
+}
+
+// renew replaces an expired session's token. If another lookup already
+// renewed it, that newer session is used instead of asking again.
+func (c *Client) renew(ctx context.Context, old *session) (*session, error) {
+	release, err := c.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if c.sess != nil && c.sess != old {
+		return c.sess, nil
+	}
+	tok, err := c.playToken(ctx, old.gsfID)
+	if err != nil {
+		c.sess, c.lastFailed = nil, time.Now()
+		return nil, fmt.Errorf("playdevice: renewing token: %w", err)
+	}
+	s := *old
+	s.authToken = tok
+	c.sess = &s
+	return c.sess, nil
+}
+
+func (c *Client) details(ctx context.Context, s *session, packageID string) (Version, error) {
 	u := baseURL + "/fdfe/details?doc=" + url.QueryEscape(packageID)
-	payload, err := c.fdfe(ctx, http.MethodGet, u, nil)
+	payload, err := c.fdfe(ctx, s, http.MethodGet, u, nil)
 	if err != nil {
 		return Version{}, err
 	}
@@ -154,8 +191,6 @@ func (c *Client) details(ctx context.Context, packageID string) (Version, error)
 // contents (which accepts the terms of service if Play asks).
 func (c *Client) signIn(ctx context.Context) (*session, error) {
 	s := &session{}
-	c.sess = s // fdfe() reads headers from c.sess
-	defer func() { c.sess = nil }()
 
 	checkin, err := c.checkIn(ctx)
 	if err != nil {
@@ -184,20 +219,20 @@ func (c *Client) signIn(ctx context.Context) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := c.fdfe(ctx, http.MethodPost, baseURL+"/fdfe/uploadDeviceConfig", body)
+	p, err := c.fdfe(ctx, s, http.MethodPost, baseURL+"/fdfe/uploadDeviceConfig", body)
 	if err != nil {
 		return nil, fmt.Errorf("device config: %w", err)
 	}
 	s.configToken = p.GetUploadDeviceConfigResponse().GetUploadDeviceConfigToken()
 
-	p, err = c.fdfe(ctx, http.MethodGet, baseURL+"/fdfe/toc", nil)
+	p, err = c.fdfe(ctx, s, http.MethodGet, baseURL+"/fdfe/toc", nil)
 	if err != nil {
 		return nil, fmt.Errorf("toc: %w", err)
 	}
 	toc := p.GetTocResponse()
 	if toc.GetTosContent() != "" && toc.GetTosToken() != "" {
 		u := baseURL + "/fdfe/acceptTos?toscme=false&tost=" + url.QueryEscape(toc.GetTosToken())
-		if _, err := c.fdfe(ctx, http.MethodPost, u, nil); err != nil {
+		if _, err := c.fdfe(ctx, s, http.MethodPost, u, nil); err != nil {
 			return nil, fmt.Errorf("accept terms: %w", err)
 		}
 	}
@@ -344,7 +379,7 @@ func cleanSecret(v string) string {
 }
 
 // fdfe calls one of Play's device endpoints with the headers a phone sends.
-func (c *Client) fdfe(ctx context.Context, method, u string, body []byte) (*gpproto.Payload, error) {
+func (c *Client) fdfe(ctx context.Context, s *session, method, u string, body []byte) (*gpproto.Payload, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -353,7 +388,6 @@ func (c *Client) fdfe(ctx context.Context, method, u string, body []byte) (*gppr
 	if err != nil {
 		return nil, err
 	}
-	s := c.sess
 	h := req.Header
 	if body != nil {
 		h.Set("Content-Type", "application/x-protobuf")

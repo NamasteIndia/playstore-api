@@ -30,6 +30,8 @@ const (
 	// start signs the device in first (four round trips), so it needs more
 	// than a single lookup; a failure only leaves "Varies with device".
 	deviceVersionTimeout = 10 * time.Second
+	// How long the highest version seen for an app is remembered.
+	highestTTL = 30 * 24 * time.Hour
 	// How long a result whose device lookup failed stays cached.
 	deviceRetryTTL = 10 * time.Minute
 	// How many scrapes may run at once. The scrape is detached from the
@@ -250,6 +252,7 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 		// works again (a fixed token, a Play hiccup over).
 		ttl = deviceRetryTTL
 	}
+	h.keepHighest(ctx, data)
 
 	b, err := json.Marshal(*data)
 	if err != nil {
@@ -304,4 +307,48 @@ func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreD
 
 func hasDigit(s string) bool {
 	return strings.ContainsAny(s, "0123456789")
+}
+
+// highestKey holds the highest version seen for an app, in any country and
+// from either source (page or device), so answers never step backwards.
+func highestKey(packageID string) string {
+	return fmt.Sprintf("playstore:v3:highest:%d:%s", len(packageID), packageID)
+}
+
+type highestVersion struct {
+	Version string `json:"v"`
+	Code    int64  `json:"c,omitempty"`
+}
+
+// keepHighest never lets an answer go below the highest version this API has
+// already reported for the app. Play never serves a lower version code than
+// a release it has published, but a single lookup can see an older one: a
+// staged rollout not yet reaching this device, a device lookup that timed out
+// so the page's older text stood in, a page in another country lagging behind.
+// Any of those used to look to the site like Play "going back".
+func (h *Handler) keepHighest(ctx context.Context, data *models.PlaystoreData) {
+	key := highestKey(data.PackageID)
+	var best highestVersion
+	if raw, err := h.Cache.Get(ctx, key); err == nil {
+		_ = json.Unmarshal([]byte(raw), &best)
+	}
+	if hasDigit(best.Version) && models.CompareVersions(best.Version, data.Version) > 0 {
+		log.Printf("version for %q is %q, below the %q already seen; keeping %q", data.PackageID, data.Version, best.Version, best.Version)
+		data.Version, data.VersionCode = best.Version, best.Code
+		return
+	}
+	if !hasDigit(data.Version) {
+		return
+	}
+	if best.Version == data.Version && data.VersionCode == 0 {
+		data.VersionCode = best.Code // same release: keep the build code a device saw
+	}
+	// Written on every fresh scrape (they are cached for hours), which also
+	// keeps an app that has not updated for a while from expiring.
+	b, _ := json.Marshal(highestVersion{Version: data.Version, Code: data.VersionCode})
+	setCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cacheWriteTimeout)
+	defer cancel()
+	if err := h.Cache.Set(setCtx, key, string(b), highestTTL); err != nil {
+		log.Printf("failed to remember the highest version for %q: %s", data.PackageID, err)
+	}
 }

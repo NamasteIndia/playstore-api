@@ -170,3 +170,33 @@ func TestPastedValuesAreCleaned(t *testing.T) {
 		t.Errorf("auth form: %v", form)
 	}
 }
+
+func TestParallelLookupsSignInOnce(t *testing.T) {
+	fp := &fakePlay{}
+	c := New("a@example.com", "aas_et/x", "US", 0).WithTransport(fp)
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.Version(context.Background(), "com.whatsapp"); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	checkins := 0
+	for _, p := range fp.paths {
+		if p == "/checkin" {
+			checkins++
+		}
+	}
+	if checkins != 1 {
+		t.Errorf("signed in %d times, want 1", checkins)
+	}
+}
