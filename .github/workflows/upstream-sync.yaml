@@ -1,0 +1,85 @@
+name: upstream sync
+# Once a day, checks rajkumaar23/playstore-api for new commits. If there are any, it merges them
+# into the branch "upstream-sync", runs the tests, and opens (or updates) a pull request for a person
+# to review. It never merges into main by itself: this service holds the Play account token, so
+# outside code is read before it runs here, and every merge to main redeploys the API.
+
+on:
+  schedule:
+    - cron: "30 3 * * *" # 09:00 India time
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        id: fetch
+        run: |
+          git remote add upstream https://github.com/rajkumaar23/playstore-api.git
+          git fetch --quiet upstream main
+          new=$(git rev-list --count HEAD..upstream/main)
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "Upstream commits not in main: $new"
+
+      - name: Merge into upstream-sync
+        id: merge
+        if: steps.fetch.outputs.new != '0'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B upstream-sync
+          if git merge --no-edit upstream/main; then
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@v5
+        if: steps.merge.outputs.conflict == 'false'
+        with:
+          go-version-file: go.mod
+
+      - name: Test the merge
+        id: test
+        if: steps.merge.outputs.conflict == 'false'
+        run: |
+          if go vet ./... && go test ./...; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=FAILED" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Push and open a pull request
+        if: steps.fetch.outputs.new != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.fetch.outputs.new }}
+          CONFLICT: ${{ steps.merge.outputs.conflict }}
+          RESULT: ${{ steps.test.outputs.result }}
+        run: |
+          log=$(git log --oneline origin/main..upstream/main)
+          if [ "$CONFLICT" = "true" ]; then
+            title="Upstream has $NEW new commit(s) that conflict with our changes"
+            body=$(printf 'rajkumaar23/playstore-api has %s commit(s) that do not merge cleanly. They need a hand merge.\n\n```\n%s\n```\n' "$NEW" "$log")
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=upstream-sync" --jq '.[0].number // empty')
+            if [ -n "$existing" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$existing" -f title="$title" -f body="$body" >/dev/null
+            else gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" -f "labels[]=upstream-sync" >/dev/null; fi
+            exit 0
+          fi
+          git push --force origin upstream-sync
+          title="Merge $NEW upstream commit(s) from rajkumaar23/playstore-api (tests $RESULT)"
+          body=$(printf 'Daily sync. Tests on the merged code: **%s**.\n\nRead the changes before merging: this service holds the Play account token, and merging redeploys the API.\n\n```\n%s\n```\n' "$RESULT" "$log")
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:upstream-sync" --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$existing" -f title="$title" -f body="$body" >/dev/null
+          else gh api "repos/$GITHUB_REPOSITORY/pulls" -f title="$title" -f head=upstream-sync -f base=main -f body="$body" >/dev/null; fi
