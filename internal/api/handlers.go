@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"playstore-api/internal/scraper"
 	"regexp"
 	"strings"
+	"text/template"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,6 +34,9 @@ const (
 	deviceVersionTimeout = 10 * time.Second
 	// How long the highest version seen for an app is remembered.
 	highestTTL = 30 * 24 * time.Hour
+	// How long an app neither the page nor the device API has is remembered
+	// as missing.
+	goneTTL = 6 * time.Hour
 	// How long a result whose device lookup failed stays cached.
 	deviceRetryTTL = 10 * time.Minute
 	// How many scrapes may run at once. The scrape is detached from the
@@ -40,9 +45,6 @@ const (
 	maxConcurrentScrapes = 8
 	// How long a caller waits for a scrape slot before being asked back.
 	upstreamWaitTimeout = 2 * time.Second
-	// Failed scrapes are remembered briefly so a persistently failing key
-	// does not re-buy a full upstream fetch on every request.
-	negativeCacheTTL = time.Minute
 	// Prefix for failure markers kept alongside cached successes.
 	negativeCachePrefix = "neg:"
 )
@@ -77,6 +79,16 @@ type Handler struct {
 	// Caps concurrently running scrapes (see maxConcurrentScrapes).
 	scrapeSem chan struct{}
 
+	// Per-IP admission + the global uncached-request budget (ratelimit.go).
+	lim *rateLimiter
+
+	// Public aggregate stats snapshot (GET/POST /stats).
+	stats *statsStore
+
+	// Rendered landing page — configured rate-limit values stamped in at
+	// startup (see renderLanding).
+	readme []byte
+
 	// Optional: Play's device API, asked for every app's version, so the
 	// answer is what a phone gets rather than the web page's text (which says
 	// "Varies with device" for many apps). Nil means the page's version.
@@ -96,14 +108,42 @@ type scrapeResult struct {
 }
 
 func NewHandler(s *scraper.PlaystoreScraper, c cache.Cache, cfg *config.Config) *Handler {
-	return &Handler{Scraper: s, Cache: c, Config: cfg, scrapeSem: make(chan struct{}, maxConcurrentScrapes)}
+	h := &Handler{
+		Scraper:   s,
+		Cache:     c,
+		Config:    cfg,
+		scrapeSem: make(chan struct{}, maxConcurrentScrapes),
+		lim:       newRateLimiter(cfg),
+		stats:     newStatsStore(cfg),
+	}
+	h.readme = renderLanding(cfg)
+	return h
 }
 
 //go:embed static/landing.html
-var readme string
+var landingHTML string
+
+// renderLanding stamps the instance's configured rate-limit values into the
+// landing page once, at startup: the page is served by the same binary that
+// enforces the limits, so it states the real values rather than the code
+// defaults. A template failure degrades to the raw page rather than taking
+// the endpoint down.
+func renderLanding(cfg *config.Config) []byte {
+	tpl, err := template.New("landing").Parse(landingHTML)
+	if err != nil {
+		log.Printf("landing template parse failed, serving raw page: %v", err)
+		return []byte(landingHTML)
+	}
+	var buf bytes.Buffer
+	if err := tpl.Execute(&buf, cfg); err != nil {
+		log.Printf("landing template execute failed, serving raw page: %v", err)
+		return []byte(landingHTML)
+	}
+	return buf.Bytes()
+}
 
 func (h *Handler) GetREADME(c *gin.Context) {
-	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(readme))
+	c.Data(http.StatusOK, "text/html; charset=utf-8", h.readme)
 }
 
 //go:embed static/favicon.ico
@@ -168,9 +208,9 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 		return nil, http.StatusBadRequest, fmt.Errorf("'id' must be a non-empty package identifier ([A-Za-z0-9._-], max 200)")
 	}
 
-	gl := c.Query("gl")
+	gl := strings.ToUpper(c.Query("gl"))
 	if !geoLocationPattern.MatchString(gl) {
-		gl = h.Config.DefaultGeoLocation
+		gl = strings.ToUpper(h.Config.DefaultGeoLocation)
 	}
 
 	// Length-prefixed and namespaced so the (packageID, gl) -> key mapping is
@@ -178,7 +218,11 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 	// (id="com.foo-bar", gl="US") collide on one key and can serve one
 	// selector's cached entry to the other.
 	cacheID := cacheKey(packageID, gl)
-	if _, err := h.Cache.Get(c.Request.Context(), negativeCachePrefix+cacheID); err == nil {
+	// This probe is internal bookkeeping, not a package-data lookup: use the
+	// raw read so its miss (or a negative-cache hit) never distorts the
+	// user-facing cache-hit-rate counters. A counted Get here added a phantom
+	// miss to every request, halving the reported hit rate.
+	if _, err := h.Cache.GetRaw(c.Request.Context(), negativeCachePrefix+cacheID); err == nil {
 		return nil, http.StatusBadGateway, fmt.Errorf("recent upstream failure for this package; retry shortly")
 	}
 	cachedData, err := h.Cache.Get(c.Request.Context(), cacheID)
@@ -196,6 +240,11 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 	// against a cold cache, would otherwise fetch and parse the same page
 	// once per caller.
 	res, err, _ := h.scrapes.Do(cacheID, func() (interface{}, error) {
+		// Spend the global uncached-request budget inside the flight: the
+		// concurrent callers above share one scrape — and one unit of budget.
+		if !h.lim.acquireGlobal() {
+			return scrapeResult{code: http.StatusTooManyRequests}, errGlobalBudget
+		}
 		// Bound concurrent scrapes: the work below is detached from the caller,
 		// so a saturated service sheds new fetch work instead of accumulating it.
 		// The slot is taken here, once per scrape: callers waiting for the same
@@ -225,25 +274,48 @@ func (h *Handler) getData(c *gin.Context) (*models.PlaystoreData, int, error) {
 	return result.data, http.StatusOK, nil
 }
 
-// markFailed records a brief negative-cache entry so a persistently failing
-// key is not re-scraped on every request until the TTL expires.
+// markFailed records a negative-cache entry so a persistently failing key
+// is not re-scraped on every request until the TTL expires. The TTL is
+// operator-tunable (NegativeCacheTTL, default 15m): a scanner retrying dead
+// packages must not re-buy a full upstream fetch every minute.
 func (h *Handler) markFailed(cacheID string) {
+	h.markFailedFor(cacheID, h.Config.NegativeCacheTTL)
+}
+
+func (h *Handler) markFailedFor(cacheID string, ttl time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), cacheWriteTimeout)
 	defer cancel()
-	_ = h.Cache.Set(ctx, negativeCachePrefix+cacheID, "1", negativeCacheTTL)
+	_ = h.Cache.Set(ctx, negativeCachePrefix+cacheID, "1", ttl)
 }
 
 func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*models.PlaystoreData, int, error) {
+	// 1. The store page, global unless the caller named a country.
+	// 2. If it has no version number ("Varies with device") or can't be read
+	//    at all, Play's device API with the AAS key(s), looking the app up
+	//    by its package name.
 	html, code, err := h.Scraper.FetchHTML(ctx, packageID, gl)
+	var data *models.PlaystoreData
 	if err != nil {
-		h.markFailed(cacheID)
-		return nil, code, fmt.Errorf("failed to fetch html: %w", err)
+		err = fmt.Errorf("failed to fetch html: %w", err)
+	} else if data, err = h.Scraper.Parse(packageID, html); err != nil {
+		code, err = http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
 	}
-
-	data, err := h.Scraper.Parse(packageID, html)
 	if err != nil {
-		h.markFailed(cacheID)
-		return nil, http.StatusInternalServerError, fmt.Errorf("failed to parse html: %w", err)
+		found, gone := h.deviceOnly(ctx, packageID)
+		switch {
+		case found != nil:
+			log.Printf("store page for %q unreadable (%s); using the device API's listing", packageID, err)
+			data = found
+		case gone && code == http.StatusNotFound && h.Config.NegativeCacheTTL < goneTTL:
+			// Neither the page nor any device account has it: not on Play.
+			// Asking again every few minutes would spend a page fetch and a
+			// device lookup each time for nothing.
+			h.markFailedFor(cacheID, goneTTL)
+			return nil, code, err
+		default:
+			h.markFailed(cacheID)
+			return nil, code, err
+		}
 	}
 	ttl := h.Config.CacheTTL
 	if !h.fillDeviceVersion(ctx, data) && ttl > deviceRetryTTL {
@@ -281,8 +353,8 @@ func (h *Handler) scrape(ctx context.Context, packageID, gl, cacheID string) (*m
 // reports false. With no device API configured it reports true: the page's
 // version is then the answer, not a stand-in.
 func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreData) bool {
-	if h.Device == nil {
-		return true
+	if h.Device == nil || hasDigit(data.Version) || data.VersionCode != 0 {
+		return true // the page's number stands; the device key isn't spent
 	}
 	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
 	defer cancel()
@@ -293,16 +365,28 @@ func (h *Handler) fillDeviceVersion(ctx context.Context, data *models.PlaystoreD
 		// cached like any other.
 		return errors.Is(err, playdevice.ErrNotFound)
 	}
-	if hasDigit(data.Version) && models.CompareVersions(v.Name, data.Version) < 0 {
-		// The page already shows a newer release than this device is
-		// served: a staged rollout that has not reached this device yet, or
-		// a build for newer hardware. Reporting the device's older number
-		// would look like Play going back a version, so the page's stands.
-		log.Printf("device version for %q is %q, older than the page's %q; keeping the page's", data.PackageID, v.Name, data.Version)
-		return true
-	}
 	data.Version, data.VersionCode = v.Name, v.Code
 	return true
+}
+
+// deviceOnly looks an app up through the device API alone, for when its
+// store page can't be read (not offered in the server's region, removed from
+// the web listing). It returns nil when there is no device API or it has no
+// such app. Only the basics come back: name, developer and version. gone
+// reports that the device API answered and has no such app (as opposed to
+// not being configured or failing).
+func (h *Handler) deviceOnly(ctx context.Context, packageID string) (data *models.PlaystoreData, gone bool) {
+	if h.Device == nil {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, deviceVersionTimeout)
+	defer cancel()
+	v, err := h.Device.Version(ctx, packageID)
+	if err != nil {
+		log.Printf("device lookup for %q: %s", packageID, err)
+		return nil, errors.Is(err, playdevice.ErrNotFound)
+	}
+	return &models.PlaystoreData{PackageID: packageID, Name: v.Title, Developer: v.Developer, Version: v.Name, VersionCode: v.Code}, false
 }
 
 func hasDigit(s string) bool {

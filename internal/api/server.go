@@ -18,6 +18,7 @@ func NewRouter(h *Handler) *gin.Engine {
 	router := gin.Default()
 	router.Use(cors.Default())
 	router.Use(GinMetricsMiddleware())
+	router.Use(RateLimitMiddleware(h.lim))
 
 	if p := h.Config.MetricsPort; p != "" && p != "off" && p != "0" {
 		metricsRouter := gin.New()
@@ -38,9 +39,11 @@ func NewRouter(h *Handler) *gin.Engine {
 	// Liveness probe for Koyeb / load balancers: answers without touching
 	// the cache or Play Store. Registered before /:key so it is not a field lookup.
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(200, gin.H{"status": "ok"}) })
-	limited := RateLimitMiddleware(h.Config.APIKey, h.Config.RateLimit, h.Config.BehindCloudflare)
-	router.GET("/json", limited, h.GetAllData)
-	router.GET("/:key", limited, h.GetDataByKey)
+	router.GET("/stats", h.GetStats)
+	router.POST("/stats", h.PostStats)
+	router.GET("/stats/badge/:metric", h.GetStatsBadge)
+	router.GET("/json", h.GetAllData)
+	router.GET("/:key", h.GetDataByKey)
 
 	return router
 }

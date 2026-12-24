@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://play.rajkumaar.co.in/apple-touch-icon.png" alt="Play Store API" width="84" height="84" />
+<img src="internal/api/static/apple-touch-icon.png" alt="Play Store API" width="84" height="84" />
 
 # Play Store API
 
@@ -16,6 +16,15 @@ No key. No signup. Open source.
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ee584)](LICENSE)
 ![Go](https://img.shields.io/badge/go-1.26-00add8?logo=go&logoColor=white)
 ![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ed?logo=docker&logoColor=white)
+<br>
+![Requests / 24h](https://img.shields.io/endpoint?style=flat&color=success&url=https://play.rajkumaar.co.in/stats/badge/requests24h)
+![2xx share](https://img.shields.io/endpoint?style=flat&color=success&url=https://play.rajkumaar.co.in/stats/badge/successRatePct)
+![Cache hit](https://img.shields.io/endpoint?style=flat&color=blue&url=https://play.rajkumaar.co.in/stats/badge/cacheHitRatePct)
+![Uptime](https://img.shields.io/endpoint?style=flat&color=success&url=https://play.rajkumaar.co.in/stats/badge/upPct)
+
+<a href="https://play.rajkumaar.co.in">
+  <img src="docs/assets/playstore-api-hero.png" alt="Play Store API playground showing a live DoorDash request, public stats, and the app response preview" width="1000" />
+</a>
 
 </div>
 
@@ -65,6 +74,12 @@ All **24 fields**, in one object, scraped on demand and cached. The [playground]
 | `GET` | `/json?id=<pkg>[&gl=CC]` | the full object above |
 | `GET` | `/<field>?id=<pkg>[&gl=CC]` | one field, [shields.io](https://shields.io) badge format |
 | `GET` | `/healthz` | `{"status":"ok"}`, for health checks |
+| `GET` | `/stats` | fixed public aggregates (24h requests, success rate, cache-hit rate, p95 latency, scrape uptime); `503` until populated |
+| `GET` | `/stats/badge/<metric>` | [shields.io endpoint](https://shields.io/badges/endpoint-badge) JSON for `requests24h`, `requestsPerSec`, `successRatePct`, `cacheHitRatePct`, `p95LatencyMs`, `upPct` |
+
+`POST /stats` is the small ingest endpoint used by a LAN-side publisher; it accepts a fixed
+JSON schema and requires `Authorization: Bearer <token>` matching `STATS_TOKEN_HASH`.
+
 
 **App support.** Play's "App support" section comes back as `website`, `supportEmail`, `privacyPolicy`, `developerAddress`, and the "About the developer" block as `developerLegalName`, `developerLegalEmail`, `developerLegalAddress`, `developerPhone`. Any of them is `""` when the listing does not show it.
 
@@ -72,7 +87,7 @@ All **24 fields**, in one object, scraped on demand and cached. The [playground]
 
 Any response field works as `<field>` — `version`, `downloads`, `downloadsExact`, `rating`, `noOfUsersRated`, `lastUpdated`, `launchDate`, `developer`, `category`, and the rest of the 24.
 
-**Versions as a phone sees them.** Many big apps ship several builds, so their Play page shows "Varies with device" instead of a number. Set `PLAY_DEVICE_EMAIL` and `PLAY_DEVICE_AAS_TOKEN` (a spare Google account) and every lookup asks Play's device API as a Pixel 8 on Android 14 (arm64) would. `version` then holds the exact version that phone gets, for every app, and `versionCode` its build code. If the device lookup fails, `version` falls back to the page's text and `versionCode` is left out.
+**Lookup order.** 1) The store page, **global**: no country unless you pass `gl` (or set `DEFAULT_GL`). 2) Only if that page shows no version number ("Varies with device") or can't be read at all, Play's device API with `PLAY_DEVICE_EMAIL` / `PLAY_DEVICE_AAS_TOKEN` (a spare Google account), looked up by package name as a Pixel 8 on Android 16 would. `version` then holds the exact version that phone gets and `versionCode` its build code; for an app whose page couldn't be read, only `name`, `developer`, `version` and `versionCode` are filled in.
 
 ## Badges in your README
 
@@ -110,10 +125,26 @@ docker run -d -p 8000:8000 -e REDIS_ADDRESS=your-redis:6379 ghcr.io/namasteindia
 | `REDIS_ADDRESS` | — | `host:port` of your Redis; empty means an in-memory cache |
 | `REDIS_URL` | — | `redis://` or `rediss://` URL (e.g. Upstash); wins over `REDIS_ADDRESS` |
 | `CACHE_TTL` | `6h` | how long responses are cached. Every miss is a live lookup at Google, so a much shorter time with many apps risks blocks on the server or the device account |
-| `API_KEY` | — | set it to turn on the rate limit: callers that send it as `X-API-Key` are not limited |
-| `RATE_LIMIT_PER_MINUTE` | `30` | requests a minute per address without the key (only when `API_KEY` is set) |
-| `DEFAULT_GL` | `US` | fallback country code |
+| `NEGATIVE_CACHE_TTL` | `15m` | how long failed keys stay negative-cached |
+| `API_KEY` | — | callers that send it as `X-API-Key` skip the per-IP limit; setting it also turns the rate limit on |
+| `DEFAULT_GL` | global | country used when a request has no `gl`; empty or `GLOBAL` asks the store page with no country |
 | `GIN_MODE` | — | `release` in production |
+| `RATE_LIMIT_ENABLED` | on when `API_KEY` is set | `true` / `false` overrides |
+| `RATE_LIMIT_GLOBAL_RPS` | `12` | uncached requests/sec across all clients |
+| `RATE_LIMIT_GLOBAL_BURST` | `20` | global burst allowance |
+| `RATE_LIMIT_IP_RPS` | `1` | requests/sec per client IP |
+| `RATE_LIMIT_IP_BURST` | `5` | per-IP burst allowance |
+| `STATS_TOKEN_HASH` | — | SHA-256 hex of the bearer token accepted by `POST /stats`; empty disables ingest |
+
+**Rate limits:** cached responses cost microseconds and are bounded per IP only (1 req/s,
+burst 5). Uncached requests — the ones that buy a live upstream scrape — additionally spend
+from a shared global budget of 12/sec across all clients. Over either limit you get `429`
+(the per-IP one carries `Retry-After`). Static assets (landing page, icons) are exempt.
+Tune or disable them with the env vars above.
+
+**Public stats snapshot:** stored in Redis under `playstore:stats:v1` with **no TTL**, so run
+Redis with `maxmemory-policy volatile-lru` (cache entries all carry TTLs) to keep the snapshot
+out of eviction candidates.
 
 ## Deploy on Koyeb
 
@@ -139,7 +170,7 @@ Use a spare Google account made for this, never your main one: Play can rate-lim
 
 The token lasts until you change the account's password or sign it out under Google Account → Security → Your devices.
 
-**Never older than the page.** A staged rollout can serve the device an older build than the one the store page already lists. When the page shows a number and the device's is older, the page's number is kept (with no `versionCode`), so a site watching for updates never sees Play "go back". The device reports **Android 16** by default; set `PLAY_DEVICE_ANDROID=14` to switch back.
+**Device settings.** The device reports **Android 16** by default; set `PLAY_DEVICE_ANDROID=14` to switch back.
 
 **Never steps back.** The API remembers the highest version it has reported for each app, across all countries, for 30 days. A later lookup that sees an older release can't lower the answer: for example a staged rollout, a timed-out device lookup, or a lagging page. Run one instance, or set `REDIS_URL`, so every instance shares that memory.
 
@@ -158,7 +189,9 @@ go test ./internal/...         # unit + security regression suites (also run on 
 
 - Unofficial — this reads public Play Store pages (and, when configured, Play's device API for every app's version); be gentle, the cache does the rest.
 - `rating` / `noOfUsersRated` can be `0` for the default region; use `&gl=CC`.
+- Country codes are normalized to uppercase, so `&gl=us` and `&gl=US` share one cache entry.
 - New package IDs trigger a live scrape on first request; subsequent hits are cached.
+- `cacheHitRatePct` counts package-data cache lookups only: negative-cache probes bypass the hit/miss counters, so retries of failed packages do not distort the rate.
 
 ## License
 

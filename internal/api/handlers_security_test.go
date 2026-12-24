@@ -24,24 +24,70 @@ func init() { gin.SetMode(gin.TestMode) }
 type fakeCache struct {
 	mu    sync.Mutex
 	store map[string]string
+	ttls  map[string]time.Duration
+
+	// Call counts per key, so tests can assert which read path the handler
+	// took (counted Get vs raw bookkeeping read).
+	getCalls    map[string]int
+	rawGetCalls map[string]int
 }
 
-func newFakeCache() *fakeCache { return &fakeCache{store: map[string]string{}} }
+func newFakeCache() *fakeCache {
+	return &fakeCache{
+		store:       map[string]string{},
+		ttls:        map[string]time.Duration{},
+		getCalls:    map[string]int{},
+		rawGetCalls: map[string]int{},
+	}
+}
 
 func (f *fakeCache) Get(_ context.Context, key string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.getCalls[key]++
 	if v, ok := f.store[key]; ok {
 		return v, nil
 	}
 	return "", fmt.Errorf("cache miss: %s", key)
 }
 
-func (f *fakeCache) Set(_ context.Context, key, value string, _ time.Duration) error {
+func (f *fakeCache) Set(_ context.Context, key, value string, ttl time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.store[key] = value
+	f.ttls[key] = ttl
 	return nil
+}
+
+func (f *fakeCache) GetRaw(_ context.Context, key string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rawGetCalls[key]++
+	if v, ok := f.store[key]; ok {
+		return v, nil
+	}
+	return "", fmt.Errorf("cache miss: %s", key)
+}
+
+func (f *fakeCache) SetRaw(_ context.Context, key, value string, ttl time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.store[key] = value
+	f.ttls[key] = ttl
+	return nil
+}
+
+func (f *fakeCache) ttlFor(key string) (time.Duration, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ttl, ok := f.ttls[key]
+	return ttl, ok
+}
+
+func (f *fakeCache) readCallsFor(key string) (get, raw int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.getCalls[key], f.rawGetCalls[key]
 }
 
 func (f *fakeCache) Close() error { return nil }
@@ -226,6 +272,94 @@ func TestNegativeCacheShortCircuitsBeforeScrape(t *testing.T) {
 	}
 }
 
+// The negative-cache probe is internal bookkeeping: reading it must not touch
+// the counted Get path, otherwise every request adds a phantom cache miss and
+// the cache-hit-rate metric is roughly halved.
+func TestNegativeCacheProbeBypassesCountedCacheRead(t *testing.T) {
+	h, fc, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("origin dialed despite negative cache entry")
+	})
+	negKey := negativeCachePrefix + cacheKey("com.bad", "US")
+	fc.store[negKey] = "1"
+	w, c := newGET("/json?id=com.bad&gl=US")
+	h.GetAllData(c)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d", w.Code)
+	}
+	get, raw := fc.readCallsFor(negKey)
+	if raw != 1 {
+		t.Errorf("negative-cache probe raw reads: got %d want 1", raw)
+	}
+	if get != 0 {
+		t.Errorf("negative-cache probe used counted Get %d time(s); want 0", get)
+	}
+}
+
+func TestCacheHitCountsOnlyDataLookup(t *testing.T) {
+	h, fc, st := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("cache was warm; origin should not be dialed")
+	})
+	dataKey := cacheKey("com.cached", "US")
+	fc.store[dataKey] = `{"packageID":"com.cached","name":"Cached App"}`
+	w, c := newGET("/json?id=com.cached&gl=US")
+	h.GetAllData(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 from cache, got %d", w.Code)
+	}
+	if st.count() != 0 {
+		t.Errorf("origin dialed %d times", st.count())
+	}
+	dataGet, dataRaw := fc.readCallsFor(dataKey)
+	if dataGet != 1 {
+		t.Errorf("data cache lookup counted Get calls: got %d want 1", dataGet)
+	}
+	if dataRaw != 0 {
+		t.Errorf("data cache lookup used raw reads %d time(s); want 0", dataRaw)
+	}
+	negKey := negativeCachePrefix + dataKey
+	negGet, negRaw := fc.readCallsFor(negKey)
+	if negGet != 0 {
+		t.Errorf("negative-cache probe used counted Get %d time(s); want 0", negGet)
+	}
+	if negRaw != 1 {
+		t.Errorf("negative-cache probe raw reads: got %d want 1", negRaw)
+	}
+}
+
+// Locale codes are case-insensitive to clients but are part of the cache key:
+// normalize to uppercase so gl=us and gl=US share one entry instead of paying
+// for two scrapes and two cache slots.
+func TestGeoLocationNormalizedForCacheLookup(t *testing.T) {
+	h, fc, st := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("lowercase gl missed uppercase cached entry")
+	})
+	fc.store[cacheKey("com.cached", "US")] = `{"packageID":"com.cached","name":"Cached App"}`
+	w, c := newGET("/json?id=com.cached&gl=us")
+	h.GetAllData(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 from uppercase cache entry, got %d", w.Code)
+	}
+	if st.count() != 0 {
+		t.Errorf("origin dialed %d times", st.count())
+	}
+}
+
+func TestGeoLocationNormalizedForUpstreamFetch(t *testing.T) {
+	var gotGL string
+	h, _, _ := newTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		gotGL = r.URL.Query().Get("gl")
+		w.Write([]byte(pageHTML()))
+	})
+	w, c := newGET("/json?id=com.example&gl=in")
+	h.GetAllData(c)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if gotGL != "IN" {
+		t.Errorf("lowercase gl forwarded upstream: got %q want IN", gotGL)
+	}
+}
+
 // Scrapes are detached from the caller, so they must be bounded: once the
 // scrape slots are taken, new work is shed with 429 instead of accumulating.
 func TestScrapeSemaphoreShedsWhenSaturated(t *testing.T) {
@@ -314,5 +448,30 @@ func TestGetDataByKeyNonStringFields(t *testing.T) {
 	h.GetDataByKey(c)
 	if w.Code != http.StatusNotFound {
 		t.Errorf("unknown key: expected 404, got %d", w.Code)
+	}
+}
+
+// The negative-cache TTL is operator-tunable: a scanner that retries failed
+// keys must not re-buy an upstream fetch every minute by default.
+func TestFailureMarksNegativeCacheWithConfiguredTTL(t *testing.T) {
+	st := &stubOrigin{handler: func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}}
+	s := scraper.NewPlaystoreScraper().WithTransport(st)
+	fc := newFakeCache()
+	h := NewHandler(s, fc, &config.Config{
+		DefaultGeoLocation: "US", CacheTTL: time.Hour, NegativeCacheTTL: 10 * time.Minute,
+	})
+	w, c := newGET("/json?id=com.gone&gl=US")
+	h.GetAllData(c)
+	if w.Code == http.StatusOK {
+		t.Fatal("failing scrape reported success")
+	}
+	ttl, ok := fc.ttlFor(negativeCachePrefix + cacheKey("com.gone", "US"))
+	if !ok {
+		t.Fatal("negative-cache entry missing")
+	}
+	if ttl != 10*time.Minute {
+		t.Errorf("negative-cache TTL: got %s want 10m (configured)", ttl)
 	}
 }

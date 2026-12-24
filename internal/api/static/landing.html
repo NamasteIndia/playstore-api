@@ -189,6 +189,11 @@ nav.scrolled{border-bottom-color:var(--hairline);background:rgba(7,9,12,.82)}
 .chip:hover{color:var(--ink);border-color:var(--hairline-strong);background:var(--panel-2)}
 .hero-meta{display:flex;gap:22px;margin-top:38px;flex-wrap:wrap}
 .hero-meta .m{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-muted)}
+.hero-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:20px;width:100%}
+@media (max-width:700px){.hero-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}}
+.hs{background:rgba(255,255,255,.03);border:1px solid var(--hairline);border-radius:var(--radius-m);padding:10px 12px;min-width:0;max-width:100%}
+.hs .hs-v{font-family:var(--font-display);font-weight:700;font-size:15px;color:var(--ink);overflow-wrap:anywhere;line-height:1.2;min-width:0}
+.hs .hs-k{font-family:var(--font-mono);font-size:10.5px;color:#8b95a2;text-transform:uppercase;letter-spacing:.08em;margin-top:2px;min-width:0}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 10px var(--accent);flex:none}
 .dot.pulse{animation:pulse 2.4s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
@@ -523,7 +528,15 @@ footer{border-top:1px solid var(--hairline);padding:40px 0 56px}
       </div>
       <div class="hero-meta reveal d3">
         <span class="m"><span class="dot pulse"></span>Live — scraped on demand from play.google.com</span>
-        <span class="m">19 fields · <span style="font-family:var(--font-mono);color:var(--ink)">2 endpoints</span></span>
+        <span class="m">19 fields · <span style="font-family:var(--font-mono);color:var(--ink)">3 endpoints</span></span>
+      </div>
+      <div class="hero-stats" id="heroStats" style="display:none">
+        <div class="hs"><div class="hs-v" id="hsReq">—</div><div class="hs-k">Requests · 24h</div></div>
+        <div class="hs"><div class="hs-v" id="hsRps">—</div><div class="hs-k">Requests/sec avg</div></div>
+        <div class="hs"><div class="hs-v" id="hsOk">—</div><div class="hs-k">2xx share</div></div>
+        <div class="hs"><div class="hs-v" id="hsCache">—</div><div class="hs-k">Cache hit</div></div>
+        <div class="hs"><div class="hs-v" id="hsP95">—</div><div class="hs-k">p95 latency · 24h</div></div>
+        <div class="hs"><div class="hs-v" id="hsUp">—</div><div class="hs-k">Scrape up · 24h</div></div>
       </div>
     </div>
     <div class="device reveal d2" aria-hidden="true">
@@ -675,7 +688,7 @@ footer{border-top:1px solid var(--hairline);padding:40px 0 56px}
     <div class="sec-head reveal">
       <span class="eyebrow">Reference</span>
       <h2>Two shapes. That's the whole API.</h2>
-      <p class="lede">No auth, no rate-limit headers to juggle. Just GET.</p>
+      <p class="lede">No auth, no signup — just GET. Fair-use limits keep it free for everyone.</p>
     </div>
     <div class="ep-stack">
       <div class="ep reveal">
@@ -704,6 +717,10 @@ footer{border-top:1px solid var(--hairline);padding:40px 0 56px}
     <div class="callout reveal">
       <svg viewBox="0 0 24 24" fill="none" stroke="#ffc555" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 8v4m0 4h.01"/></svg>
       <p><b style="color:var(--ink)">A note on ratings.</b> Play Store ratings are region-specific, so <code>rating</code> and <code>noOfUsersRated</code> can come back as <code>0</code> for the default region. Pass <code>&gl=IN</code> (or any ISO country code) to get localised values. Package IDs accept <code>[A-Za-z0-9._-]</code>, max 200 characters.</p>
+    </div>
+    <div class="callout reveal">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+      {{if .RateLimitEnabled}}<p><b style="color:var(--ink)">Fair use.</b> Cached lookups are bounded to <code>{{.RateLimitIPRPS}}</code> request/sec per IP (burst <code>{{.RateLimitIPBurst}}</code>). Uncached lookups — the ones that fetch from Google Play live — also draw from a shared budget of <code>{{.RateLimitGlobalRPS}}</code>/sec across all clients. Over either limit: <code>429</code> (with <code>Retry-After</code>) — back off and retry. Static assets (this page, icons) are not counted. Self-hosters can tune or disable the limits via environment variables.</p>{{else}}<p><b style="color:var(--ink)">Fair use.</b> Rate limiting is disabled on this instance.</p>{{end}}
     </div>
   </div>
 </section>
@@ -790,6 +807,28 @@ async function api(id, gl){
   return { ok: res.ok, status: res.status, ms: Math.round(performance.now() - t0),
            bytes: new Blob([body]).size, url: url.toString(), json: (()=>{ try{ return JSON.parse(body); }catch{ return null; } })() };
 }
+
+/* =============== public aggregate stats =============== */
+(async () => {
+  const el = $("#heroStats");
+  if(!el) return;
+  try{
+    const res = await fetch(BASE + "/stats", {headers: {"Accept": "application/json"}});
+    if(!res.ok) return;
+    const s = await res.json();
+    if(!s || !Number.isFinite(s.requests24h)) return;
+    const compact = new Intl.NumberFormat("en-US", {notation:"compact", maximumFractionDigits:1});
+    const p95 = Number(s.p95LatencyMs);
+    $("#hsReq").textContent = compact.format(s.requests24h);
+    $("#hsRps").textContent = Number(s.requestsPerSec).toFixed(1);
+    $("#hsOk").textContent = Number(s.successRatePct).toFixed(1) + "%";
+    $("#hsCache").textContent = Number(s.cacheHitRatePct).toFixed(1) + "%";
+    $("#hsP95").textContent = p95 >= 1000 ? (p95 / 1000).toFixed(2) + " s" : p95.toFixed(0) + " ms";
+    $("#hsUp").textContent = Number(s.upPct).toFixed(2) + "%";
+    el.title = `${s.requests24h.toLocaleString("en-US")} requests in the last 24h · updated ${s.generatedAt}`;
+    el.style.display = "grid";
+  } catch{ /* leave stats hidden */ }
+})();
 
 const ERRORS = {
   400: ["Invalid package ID", "IDs may only contain letters, digits, dots, dashes and underscores (max 200). e.g. com.dd.doordash"],
