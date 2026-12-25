@@ -41,6 +41,15 @@ func main() {
 	} else {
 		log.Printf("play device versions: off, versions come from the web page (set PLAY_DEVICE_EMAIL and PLAY_DEVICE_AAS_TOKEN to turn it on)")
 	}
+	switch a := cfg.PlayDownloadAccount; {
+	case a == nil:
+		log.Printf("apk links: off (set PLAY_DOWNLOAD_EMAIL and PLAY_DOWNLOAD_AAS_TOKEN to turn GET /apks on)")
+	case cfg.APIKey == "":
+		log.Printf("apk links: off, GET /apks needs API_KEY to be set as well")
+	default:
+		h.APKs = playdevice.NewDownloader(a.Email, a.AASToken, cfg.DefaultGeoLocation, cfg.PlayDeviceAndroid)
+		log.Printf("apk links: on, GET /apks answers callers with the API key")
+	}
 	if err := api.Serve(cfg, h); err != nil {
 		log.Fatalf("server exited: %v", err)
 	}

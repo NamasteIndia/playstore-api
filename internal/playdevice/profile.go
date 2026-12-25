@@ -40,6 +40,14 @@ func pixel8(android int) *gplayapi.DeviceInfo {
 	return &dev
 }
 
+// arm32 is the same phone reporting only a 32-bit processor, so Play answers
+// with the armeabi-v7a build of an app.
+func arm32(android int) *gplayapi.DeviceInfo {
+	dev := pixel8(android)
+	dev.Platforms = []string{"armeabi-v7a", "armeabi"}
+	return dev
+}
+
 // userAgent is the Play Store app's user agent for this device. The library's
 // own hard-codes sdk=34, which would contradict an Android 16 profile.
 func userAgent(d *gplayapi.DeviceInfo) string {

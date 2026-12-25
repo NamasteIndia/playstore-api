@@ -82,7 +82,10 @@ func New(email, aasToken, country string, android int) *Client {
 	if country == "" {
 		country = "us"
 	}
-	dev := pixel8(android)
+	return newClient(email, aasToken, country, pixel8(android))
+}
+
+func newClient(email, aasToken, country string, dev *gplayapi.DeviceInfo) *Client {
 	return &Client{
 		httpc:    &http.Client{Timeout: 20 * time.Second},
 		email:    email,
@@ -102,21 +105,29 @@ func (c *Client) WithTransport(rt http.RoundTripper) *Client {
 
 // Version returns the version Play would install on this client's device.
 // Lookups run in parallel; only signing in and renewing the token take turns.
-func (c *Client) Version(ctx context.Context, packageID string) (Version, error) {
+func (c *Client) Version(ctx context.Context, packageID string) (v Version, err error) {
+	err = c.withSession(ctx, func(s *session) error {
+		_, v, err = c.details(ctx, s, packageID)
+		return err
+	})
+	return v, err
+}
+
+// withSession runs call signed in, once more with a renewed token if Play
+// says the token expired (they last about an hour). The device identity stays
+// valid; only the token is renewed.
+func (c *Client) withSession(ctx context.Context, call func(*session) error) error {
 	s, err := c.session(ctx)
 	if err != nil {
-		return Version{}, err
+		return err
 	}
-	v, err := c.details(ctx, s, packageID)
-	if errors.Is(err, errUnauthorized) {
-		// The short-lived Play token expired (they last about an hour).
-		// The device identity stays valid; only the token is renewed.
+	if err = call(s); errors.Is(err, errUnauthorized) {
 		if s, err = c.renew(ctx, s); err != nil {
-			return Version{}, err
+			return err
 		}
-		v, err = c.details(ctx, s, packageID)
+		err = call(s)
 	}
-	return v, err
+	return err
 }
 
 // acquire takes the sign-in lock, giving up when ctx ends.
@@ -174,22 +185,22 @@ func (c *Client) renew(ctx context.Context, old *session) (*session, error) {
 	return c.sess, nil
 }
 
-func (c *Client) details(ctx context.Context, s *session, packageID string) (Version, error) {
+func (c *Client) details(ctx context.Context, s *session, packageID string) (*gpproto.Item, Version, error) {
 	u := baseURL + "/fdfe/details?doc=" + url.QueryEscape(packageID)
 	payload, err := c.fdfe(ctx, s, http.MethodGet, u, nil)
 	if err != nil {
-		return Version{}, err
+		return nil, Version{}, err
 	}
 	item := payload.GetDetailsResponse().GetItem()
 	app := item.GetDetails().GetAppDetails()
 	if app == nil || app.GetVersionString() == "" {
-		return Version{}, ErrNotFound
+		return nil, Version{}, ErrNotFound
 	}
 	dev := app.GetDeveloperName()
 	if dev == "" {
 		dev = item.GetCreator()
 	}
-	return Version{Name: app.GetVersionString(), Code: int64(app.GetVersionCode()), Title: item.GetTitle(), Developer: dev}, nil
+	return item, Version{Name: app.GetVersionString(), Code: int64(app.GetVersionCode()), Title: item.GetTitle(), Developer: dev}, nil
 }
 
 // signIn registers the device with Play as a phone does on first boot:

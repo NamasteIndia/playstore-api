@@ -43,6 +43,7 @@ func NewRouter(h *Handler) *gin.Engine {
 	router.POST("/stats", h.PostStats)
 	router.GET("/stats/badge/:metric", h.GetStatsBadge)
 	router.GET("/json", h.GetAllData)
+	router.GET("/apks", h.GetAPKs)
 	router.GET("/:key", h.GetDataByKey)
 
 	return router
