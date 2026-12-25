@@ -69,6 +69,9 @@ func (h *Handler) GetAPKs(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "not a free app"})
 	case errors.Is(err, playdevice.ErrNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": "Google Play has no such app for this account"})
+	case errors.Is(err, playdevice.ErrLimited):
+		log.Printf("apk links for %q: %s", packageID, err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "Google is limiting the download account, try again in a few hours"})
 	case err != nil:
 		log.Printf("apk links for %q: %s", packageID, err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Google Play lookup failed, see the server log"})

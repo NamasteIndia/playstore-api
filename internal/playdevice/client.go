@@ -44,6 +44,9 @@ const (
 // not exist, is not offered in the account's country, or not to this device.
 var ErrNotFound = errors.New("playdevice: no app details for this device")
 
+// ErrLimited means Google is rate limiting the account (status 429).
+var ErrLimited = errors.New("playdevice: status 429, Google is rate limiting the account")
+
 var errUnauthorized = errors.New("playdevice: unauthorized")
 
 // Version is what Play tells a device it would install.
@@ -444,6 +447,8 @@ func (c *Client) fdfe(ctx context.Context, s *session, method, u string, body []
 		return nil, errUnauthorized
 	case status == http.StatusNotFound:
 		return nil, ErrNotFound
+	case status == http.StatusTooManyRequests:
+		return nil, fmt.Errorf("%s: %w", req.URL.Path, ErrLimited)
 	case status != http.StatusOK:
 		return nil, fmt.Errorf("%s: status %d", req.URL.Path, status)
 	}

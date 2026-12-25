@@ -22,6 +22,7 @@ type fakeStore struct {
 	noBuild    bool
 	split      string
 	brokenLink bool
+	limited    bool // details answer 429
 	expired    bool // answer the first purchase with 401
 }
 
@@ -37,6 +38,10 @@ func (f *fakeStore) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.URL.Path {
 	case "/fdfe/details":
 		f.paths = append(f.paths, r.URL.Path)
+		if f.limited {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return w.Result(), nil
+		}
 		if f.noBuild {
 			return write(&gpproto.Payload{DetailsResponse: &gpproto.DetailsResponse{}})
 		}
@@ -127,6 +132,13 @@ func TestOneProcessorMissing(t *testing.T) {
 	}
 	if _, err = downloader(&fakeStore{noBuild: true}, &fakeStore{noBuild: true}).APKs(context.Background(), "com.example"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("got %v", err)
+	}
+}
+
+func TestRateLimitIsReported(t *testing.T) {
+	_, err := downloader(&fakeStore{limited: true}, &fakeStore{limited: true}).APKs(context.Background(), "com.example")
+	if !errors.Is(err, ErrLimited) {
+		t.Fatalf("got %v", err)
 	}
 }
 
