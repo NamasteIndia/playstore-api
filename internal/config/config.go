@@ -18,6 +18,7 @@ const (
 	defaultRateLimitGlobalBurst = 20
 	defaultRateLimitIPRPS       = 1
 	defaultRateLimitIPBurst     = 5
+	defaultDownloadDailyLimit   = 10
 )
 
 type Config struct {
@@ -49,6 +50,14 @@ type Config struct {
 	PlayDeviceAccounts []PlayDeviceAccount
 	// Android version the device reports: 16 (default) or 14.
 	PlayDeviceAndroid int
+
+	// The account GET /apks downloads with (PLAY_DOWNLOAD_EMAIL /
+	// PLAY_DOWNLOAD_AAS_TOKEN). Kept apart from the ones above, and never
+	// filled in from them, so a ban for downloading can't stop version checks.
+	PlayDownloadAccount *PlayDeviceAccount
+	// Most GET /apks lookups in 24 hours, so a bug or a leaked key can't
+	// make that account look like a scraper.
+	PlayDownloadDailyLimit int
 }
 
 // PlayDeviceAccount is one spare Google account: its email and AAS token.
@@ -88,6 +97,18 @@ func playDeviceAccounts() []PlayDeviceAccount {
 		out = append(out, PlayDeviceAccount{Email: email, AASToken: token})
 	}
 	return out
+}
+
+func playDownloadAccount() *PlayDeviceAccount {
+	email, token := os.Getenv("PLAY_DOWNLOAD_EMAIL"), os.Getenv("PLAY_DOWNLOAD_AAS_TOKEN")
+	if email == "" && token == "" {
+		return nil
+	}
+	if email == "" || token == "" {
+		log.Printf("PLAY_DOWNLOAD_EMAIL and PLAY_DOWNLOAD_AAS_TOKEN must both be set; /apks stays off")
+		return nil
+	}
+	return &PlayDeviceAccount{Email: email, AASToken: token}
 }
 
 // redisAddress returns REDIS_URL (a redis:// or rediss:// URL, e.g. Upstash)
@@ -171,22 +192,24 @@ func LoadEnv() *Config {
 	apiKey := strings.TrimSpace(os.Getenv("API_KEY"))
 
 	return &Config{
-		APIKey:               apiKey,
-		BehindCloudflare:     os.Getenv("KOYEB_APP_NAME") != "",
-		PlayDeviceAccounts:   playDeviceAccounts(),
-		PlayDeviceAndroid:    playDeviceAndroid(),
-		GinMode:              os.Getenv("GIN_MODE"),
-		RedisAddress:         redisAddress(),
-		ServerPort:           serverPort,
-		MetricsPort:          metricsPort,
-		DefaultGeoLocation:   defaultGL,
-		CacheTTL:             envDuration("CACHE_TTL", defaultCacheTTL),
-		NegativeCacheTTL:     envDuration("NEGATIVE_CACHE_TTL", defaultNegativeCacheTTL),
-		RateLimitEnabled:     envBool("RATE_LIMIT_ENABLED", apiKey != ""),
-		RateLimitGlobalRPS:   envInt("RATE_LIMIT_GLOBAL_RPS", defaultRateLimitGlobalRPS),
-		RateLimitGlobalBurst: envInt("RATE_LIMIT_GLOBAL_BURST", defaultRateLimitGlobalBurst),
-		RateLimitIPRPS:       envInt("RATE_LIMIT_IP_RPS", defaultRateLimitIPRPS),
-		RateLimitIPBurst:     envInt("RATE_LIMIT_IP_BURST", defaultRateLimitIPBurst),
-		StatsTokenHash:       os.Getenv("STATS_TOKEN_HASH"),
+		APIKey:                 apiKey,
+		BehindCloudflare:       os.Getenv("KOYEB_APP_NAME") != "",
+		PlayDeviceAccounts:     playDeviceAccounts(),
+		PlayDeviceAndroid:      playDeviceAndroid(),
+		PlayDownloadAccount:    playDownloadAccount(),
+		PlayDownloadDailyLimit: envInt("PLAY_DOWNLOAD_DAILY_LIMIT", defaultDownloadDailyLimit),
+		GinMode:                os.Getenv("GIN_MODE"),
+		RedisAddress:           redisAddress(),
+		ServerPort:             serverPort,
+		MetricsPort:            metricsPort,
+		DefaultGeoLocation:     defaultGL,
+		CacheTTL:               envDuration("CACHE_TTL", defaultCacheTTL),
+		NegativeCacheTTL:       envDuration("NEGATIVE_CACHE_TTL", defaultNegativeCacheTTL),
+		RateLimitEnabled:       envBool("RATE_LIMIT_ENABLED", apiKey != ""),
+		RateLimitGlobalRPS:     envInt("RATE_LIMIT_GLOBAL_RPS", defaultRateLimitGlobalRPS),
+		RateLimitGlobalBurst:   envInt("RATE_LIMIT_GLOBAL_BURST", defaultRateLimitGlobalBurst),
+		RateLimitIPRPS:         envInt("RATE_LIMIT_IP_RPS", defaultRateLimitIPRPS),
+		RateLimitIPBurst:       envInt("RATE_LIMIT_IP_BURST", defaultRateLimitIPBurst),
+		StatsTokenHash:         os.Getenv("STATS_TOKEN_HASH"),
 	}
 }

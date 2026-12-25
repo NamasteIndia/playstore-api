@@ -93,6 +93,12 @@ type Handler struct {
 	// answer is what a phone gets rather than the web page's text (which says
 	// "Varies with device" for many apps). Nil means the page's version.
 	Device VersionSource
+
+	// Optional: the original APKs of free apps (GET /apks, apks.go). Nil
+	// means the route is off.
+	APKs APKSource
+	// Spent by GET /apks lookups.
+	apksBudget dailyBudget
 }
 
 // VersionSource returns the version Play would install on a phone.

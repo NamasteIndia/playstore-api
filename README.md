@@ -73,6 +73,7 @@ All **24 fields**, in one object, scraped on demand and cached. The [playground]
 |---|---|---|
 | `GET` | `/json?id=<pkg>[&gl=CC]` | the full object above |
 | `GET` | `/<field>?id=<pkg>[&gl=CC]` | one field, [shields.io](https://shields.io) badge format |
+| `GET` | `/apks?id=<pkg>` | download links for a free app's original APKs, arm64 and armv7; off by default, needs the API key ([details](#original-apks)) |
 | `GET` | `/healthz` | `{"status":"ok"}`, for health checks |
 | `GET` | `/stats` | fixed public aggregates (24h requests, success rate, cache-hit rate, p95 latency, scrape uptime); `503` until populated |
 | `GET` | `/stats/badge/<metric>` | [shields.io endpoint](https://shields.io/badges/endpoint-badge) JSON for `requests24h`, `requestsPerSec`, `successRatePct`, `cacheHitRatePct`, `p95LatencyMs`, `upPct` |
@@ -177,6 +178,24 @@ The token lasts until you change the account's password or sign it out under Goo
 **Backup accounts in other countries.** Play's store country belongs to the account, so an account from India never sees apps banned there. Add backups as `PLAY_DEVICE_EMAIL_2` / `PLAY_DEVICE_AAS_TOKEN_2` (up to `_5`). They're asked only when the accounts before them find nothing or fail. To make a US account, create the Gmail account and open the Play Store with it while connected from the US (a VPN works), then get its token the same way.
 
 A one-time `oauth2_4/...` sign-in token (the `oauth_token` cookie from Google's embedded sign-in page) works too: the API trades it for the lasting token on first use. It can't be traded twice, though, so after a restart it fails. Prefer the `aas_et/...` token. Spaces, line breaks or quotes pasted around either value are ignored.
+
+### Original APKs
+
+`GET /apks?id=com.whatsapp` (header `X-API-Key: <API_KEY>`) signs in to Play as an arm64 phone and as an armv7 phone and returns, for each, the version and the download links of every APK part, with sizes and checksums. The files are the developer's own, unchanged. The Telegram bot uses it to send them to you.
+
+- **Off by default.** It needs `API_KEY`, `PLAY_DOWNLOAD_EMAIL` and `PLAY_DOWNLOAD_AAS_TOKEN` (get the token as above).
+- **Use a third spare account.** Downloading this way is against Google Play's terms and can get the account banned. The `PLAY_DEVICE_*` accounts are never used for it, so version checks survive a ban.
+- **At most 10 apps in 24 hours**, to keep that account unremarkable. `PLAY_DOWNLOAD_DAILY_LIMIT` changes it.
+- **Free apps only.** An app with a price is refused before anything is requested, so it can't cost money.
+- **No file passes through this server.** It answers a few KB of JSON; the caller downloads from Google. Links expire, so use them right away. Nothing is cached.
+
+```json
+{"packageID": "com.whatsapp", "name": "WhatsApp Messenger", "builds": [
+  {"arch": "arm64-v8a", "version": "2.26.1.1", "versionCode": 262601001, "files": [
+    {"name": "base", "url": "https://play.googleapis.com/…", "size": 61234567, "sha256": "<hex>"}]}]}
+```
+
+An architecture Play has no build for is left out of `builds` and explained under `missing`.
 
 ## Develop
 
