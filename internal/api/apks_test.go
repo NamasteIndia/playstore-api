@@ -66,6 +66,13 @@ func TestAPKsErrors(t *testing.T) {
 	}
 }
 
+func TestAPKsSaysGoogleIsLimiting(t *testing.T) {
+	h := &Handler{Config: &config.Config{APIKey: "k", PlayDownloadDailyLimit: 10}, APKs: &fakeAPKs{err: playdevice.ErrLimited}}
+	if code, body := askAPKs(h, "k", "com.example"); code != http.StatusBadGateway || !strings.Contains(body, "limiting") {
+		t.Errorf("%d %s", code, body)
+	}
+}
+
 func TestAPKsDailyLimit(t *testing.T) {
 	src := &fakeAPKs{}
 	h := &Handler{Config: &config.Config{APIKey: "k", PlayDownloadDailyLimit: 1}, APKs: src}

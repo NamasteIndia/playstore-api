@@ -97,9 +97,12 @@ func (d *Downloader) APKs(ctx context.Context, packageID string) (APKs, error) {
 		if out.Missing == nil {
 			out.Missing = map[string]string{}
 		}
-		if errors.Is(err, ErrNotFound) {
+		switch {
+		case errors.Is(err, ErrNotFound):
 			out.Missing[arch] = "Google Play has no build for this processor"
-		} else {
+		case errors.Is(err, ErrLimited):
+			out.Missing[arch] = "Google is limiting the download account"
+		default:
 			out.Missing[arch] = "the lookup failed"
 		}
 		// A failure outranks "not found": the app may well exist.
